@@ -16,8 +16,8 @@
   - Pushes `us-central1-docker.pkg.dev/ghostcache/ghostcache/ghostcache_app_nginx:latest`
 
 ### Infra ownership
-- Terraform ownership for Cloud Run proxy currently exists in `REDIS/modules/gcp_proxy/*`.
-- WIF/GitHub federation pattern is implemented in `REDIS/google/wif.tf`.
+- Runtime service ownership remains outside this repo.
+- WIF/GitHub federation pattern is already proven in existing repos.
 
 ### GCP workflow pattern reference
 - `db-migrator/.github/workflows/gradle-build.yaml` uses:
@@ -29,14 +29,13 @@
 
 This repo now contains:
 - `nginx/*` extracted from BAAS
-- `.github/workflows/nginx-gcp.yaml` (WIF-based build/push/deploy)
-- `terraform/*` (standalone Cloud Run service config)
+- `.github/workflows/nginx-gcp.yaml` (WIF-based build/push only; mirrors BAAS `ar.yaml` behavior for nginx image publishing)
 
 ## Cutover Plan
 
 1. Configure GitHub secrets and variables in the new repo.
-2. Run `nginx-gcp.yaml` manually (`workflow_dispatch`) to push/deploy.
-3. Validate proxy routes and headers on deployed Cloud Run service.
+2. Run `nginx-gcp.yaml` manually (`workflow_dispatch`) or push to `main` to build + push image to Artifact Registry.
+3. Validate proxy routes and headers after your existing GCP runtime picks up the new image.
 4. Point DNS/traffic to new service revision as needed.
 5. Retire BAAS nginx workflows:
    - `BAAS/.github/workflows/nginx.yaml`
@@ -45,5 +44,5 @@ This repo now contains:
 
 ## Rollback
 
-- Re-run BAAS `ar.yaml` with `build_nginx=true` and redeploy prior image.
-- Or deploy earlier Cloud Run revision for `ghost-proxy`.
+- Re-run BAAS `ar.yaml` with `build_nginx=true` and republish prior image.
+- Or roll back the runtime service to a prior image/revision in your existing GCP deployment flow.
