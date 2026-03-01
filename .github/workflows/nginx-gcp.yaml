@@ -1,0 +1,72 @@
+name: Build and Deploy Nginx Proxy (GCP)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy to Cloud Run after pushing image"
+        required: false
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID || 'ghostcache' }}
+  REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+  REPOSITORY: ${{ vars.GCP_ARTIFACT_REPOSITORY || 'ghostcache' }}
+  IMAGE_NAME: ghostcache_app_nginx
+  TAG: latest
+  SERVICE_NAME: ${{ vars.NGINX_SERVICE_NAME || 'ghost-proxy' }}
+  API_URL: ${{ vars.API_URL || 'https://api.ghostcache.app' }}
+  FRONTEND_URL: ${{ vars.FRONTEND_URL || 'https://ghostcache.app' }}
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT_EMAIL }}
+
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+
+      - name: Configure Docker auth
+        run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev --quiet
+
+      - name: Build image
+        run: |
+          docker build \
+            -t local/${IMAGE_NAME}:${TAG} \
+            -f nginx/Dockerfile .
+
+      - name: Push image
+        run: |
+          docker tag local/${IMAGE_NAME}:${TAG} \
+            $REGION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE_NAME:$TAG
+          docker push $REGION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE_NAME:$TAG
+
+      - name: Deploy to Cloud Run
+        if: github.event_name == 'push' || github.event.inputs.deploy == 'true'
+        run: |
+          gcloud run deploy "$SERVICE_NAME" \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --platform managed \
+            --allow-unauthenticated \
+            --port 80 \
+            --image "$REGION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$IMAGE_NAME:$TAG" \
+            --set-env-vars "API_URL=$API_URL,FRONTEND_URL=$FRONTEND_URL,DEPLOY_TIMESTAMP=$(date +%s)"
