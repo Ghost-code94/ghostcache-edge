@@ -25,11 +25,11 @@ This repo follows the same GCP patterns already used in your stack:
 - `GCP_WORKLOAD_IDENTITY_PROVIDER`
 - `GCP_SERVICE_ACCOUNT_EMAIL`
 
-## GitHub Variables Recommended
+## GitHub Variables Required
 
-- `GCP_PROJECT_ID` (default fallback in workflow: `ghostcache`)
-- `GCP_REGION` (default fallback: `us-central1`)
-- `GCP_ARTIFACT_REPOSITORY` (default fallback: `ghostcache`)
+- `GCP_PROJECT_ID`
+- `GCP_REGION`
+- `GCP_ARTIFACT_REPOSITORY`
 
 ## Local Build
 

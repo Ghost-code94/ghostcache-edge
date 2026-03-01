@@ -10,9 +10,9 @@ permissions:
   id-token: write
 
 env:
-  PROJECT_ID: ${{ vars.GCP_PROJECT_ID || 'ghostcache' }}
-  REGION: ${{ vars.GCP_REGION || 'us-central1' }}
-  REPOSITORY: ${{ vars.GCP_ARTIFACT_REPOSITORY || 'ghostcache' }}
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  REGION: ${{ vars.GCP_REGION }}
+  REPOSITORY: ${{ vars.GCP_ARTIFACT_REPOSITORY }}
   IMAGE_NAME: ghostcache_app_nginx
   TAG: latest
 
