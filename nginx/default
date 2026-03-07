@@ -35,7 +35,8 @@ http {
 
         # Prefix match for /ws/
         location /ws/ {
-            proxy_pass http://func-io-container:8080/ws;
+            # Preserve full WS URI (/ws/maps/{id}, etc.)
+            proxy_pass http://func-io-container:8080;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
