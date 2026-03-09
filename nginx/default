@@ -1,3 +1,9 @@
+#
+# Legacy config file.
+# NOTE: Active runtime uses `nginx/nginx.conf` (copied by nginx/Dockerfile).
+# Keep this file for reference only.
+#
+
 events {
     worker_connections 1024;
 }
