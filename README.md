@@ -12,13 +12,20 @@ This repo is intended to evolve independently from BAAS while preserving the cur
 - `nginx/wait-for-certs.sh`
 - `nginx/Dockerfile`
 
-## Deployment Model (GCP)
+## Deployment Model
 
-This repo follows the same GCP patterns already used in your stack:
+This repo can now run as a Fly edge proxy in front of the existing Fly apps:
 
-- **GitHub Actions + Workload Identity Federation (WIF)** (same auth flow pattern as `db-migrator/.github/workflows/gradle-build.yaml`)
-- **Artifact Registry image push**
-- Runtime deployment in GCP remains external (same model as BAAS image pipelines)
+- `ghostcache-nginx` terminates public HTTP traffic for `ghostcache.app`
+- upstream API target defaults to `https://ghostcache-api.fly.dev`
+- upstream frontend target defaults to `https://ghostcache-frontend.fly.dev`
+- public TLS should be handled by Fly certificates, not by the container
+
+The legacy GCP runtime notes below are historical:
+
+- GitHub Actions + Workload Identity Federation (WIF)
+- Artifact Registry image push
+- Runtime deployment in GCP remained external
 
 ## GitHub Secrets Needed
 
@@ -33,6 +40,13 @@ This repo follows the same GCP patterns already used in your stack:
 ```bash
 docker build -t ghostcache-nginx:dev -f nginx/Dockerfile .
 ```
+
+## Fly Notes
+
+- App config: [fly.toml](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/fly.toml)
+- Keep OAuth/public callbacks on `https://ghostcache.app/...`
+- Do not switch OAuth redirect URLs to a `fly.dev` hostname
+- This proxy no longer depends on the GCP metadata server for upstream auth
 
 ## Migration Notes
 

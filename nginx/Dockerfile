@@ -19,6 +19,11 @@ RUN if [ -x /usr/local/openresty/bin/opm ]; then \
 
 # Your OpenResty config (with the Lua token code and $API_URL)
 COPY nginx/nginx.conf /usr/local/openresty/nginx/conf/nginx.conf
+COPY nginx/entrypoint.sh /entrypoint.sh
+
+RUN chmod +x /entrypoint.sh
 
 # Container liveness endpoint that does not require upstream env configuration.
 HEALTHCHECK CMD curl -fsS http://localhost/healthz || exit 1
+
+ENTRYPOINT ["/entrypoint.sh"]
