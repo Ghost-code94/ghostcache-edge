@@ -23,17 +23,15 @@ This repo can now run as a Fly edge proxy in front of the existing Fly apps:
 
 The legacy GCP runtime notes below are historical:
 
-- GitHub Actions + Workload Identity Federation (WIF)
-- Artifact Registry image push
+- GitHub Actions originally used Workload Identity Federation (WIF)
+- Artifact Registry image push was the old publish path
 - Runtime deployment in GCP remained external
 
 ## GitHub Secrets Needed
 
-- `GCP_WORKLOAD_IDENTITY_PROVIDER`
-- `GCP_SERVICE_ACCOUNT_EMAIL`
-- `GCP_PROJECT_ID`
-- `GCP_REGION`
-- `GCP_ARTIFACT_REPOSITORY`
+- `DOCKERHUB_USERNAME`
+- `DOCKERHUB_TOKEN`
+- `DOCKERHUB_NAMESPACE`
 
 ## Local Build
 
