@@ -10,6 +10,7 @@ This draft is deployable as a separate staging Worker:
 
 - Worker name: `ghostcache-edge-staging`
 - target surface: Cloudflare `workers.dev`
+- staging route: `edge-staging.ghostcache.app/*`
 - production routes: not attached
 
 That keeps it isolated from the live `ghostcache.app` edge path.
@@ -20,6 +21,12 @@ The staging deploy workflow needs:
 
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`
+
+The Cloudflare API token must be able to:
+
+- edit Workers scripts
+- edit Workers routes in the `ghostcache.app` zone
+- read the `ghostcache.app` zone
 
 ### Local Usage
 
