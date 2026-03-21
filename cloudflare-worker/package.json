@@ -1,0 +1,13 @@
+{
+  "name": "ghostcache-nginx-cloudflare-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy:staging": "wrangler deploy",
+    "dev": "wrangler dev --port 8787",
+    "tail:staging": "wrangler tail ghostcache-edge-staging"
+  },
+  "devDependencies": {
+    "wrangler": "^4.8.0"
+  }
+}

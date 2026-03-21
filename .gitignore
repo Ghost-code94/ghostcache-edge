@@ -6,3 +6,5 @@ crash.log
 *.auto.tfvars
 *.auto.tfvars.json
 .DS_Store
+.wrangler/
+cloudflare-worker/.dev.vars

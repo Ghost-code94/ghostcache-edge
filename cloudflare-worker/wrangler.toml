@@ -1,0 +1,8 @@
+name = "ghostcache-edge-staging"
+main = "src/index.js"
+compatibility_date = "2026-03-20"
+workers_dev = true
+
+[vars]
+API_URL = "https://ghostcache-api.fly.dev"
+FRONTEND_URL = "https://ghostcache-frontend.fly.dev"

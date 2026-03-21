@@ -52,3 +52,18 @@ docker build -t ghostcache-nginx:dev -f nginx/Dockerfile .
 2. Point CI/CD to this repo workflow for image build/push.
 3. Move/retire `BAAS/.github/workflows/nginx.yaml` once cutover is confirmed.
 4. Optionally remove `BAAS/nginx` after successful cutover.
+
+## Cloudflare Worker Draft
+
+A non-production Cloudflare Worker replacement draft lives under:
+
+- [cloudflare-worker/README.md](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/README.md)
+- [cloudflare-worker/src/index.js](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/src/index.js)
+
+This is only a migration scaffold. It does not modify the live Nginx config.
+
+The draft is now deployable as an isolated staging Worker on `workers.dev` via:
+
+- [cloudflare-worker/wrangler.toml](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/wrangler.toml)
+- [cloudflare-worker/package.json](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/package.json)
+- [cloudflare-worker-staging.yaml](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/.github/workflows/cloudflare-worker-staging.yaml)
