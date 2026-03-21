@@ -11,9 +11,12 @@ This draft is deployable as a separate staging Worker:
 - Worker name: `ghostcache-edge-staging`
 - target surface: Cloudflare `workers.dev`
 - staging route: `edge-staging.ghostcache.app/*`
-- production routes: not attached
+- production routes:
+  - `ghostcache.app/*`
+  - `www.ghostcache.app/*`
 
-That keeps it isolated from the live `ghostcache.app` edge path.
+The staging route remains available even after production hostnames are attached,
+so you can keep validating behavior on `edge-staging.ghostcache.app`.
 
 ### GitHub Actions Secrets
 
