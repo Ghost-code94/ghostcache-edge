@@ -87,6 +87,14 @@ async function handleRequest(request, env, ctx) {
     return jsonError(413, "Request body too large", requestId);
   }
 
+  if (route.kind === "websocket") {
+    return proxyWebSocket(request, {
+      requestId,
+      route,
+      origin: origins[route.origin],
+    });
+  }
+
   return proxyRequest(request, {
     requestId,
     route,
@@ -304,26 +312,7 @@ async function proxyRequest(request, { requestId, route, origin }) {
     : route.rewritePath || incomingUrl.pathname;
   upstreamUrl.search = incomingUrl.search;
 
-  const headers = new Headers(request.headers);
-  headers.set("x-request-id", requestId);
-  headers.set("x-forwarded-host", incomingUrl.host);
-  headers.set("x-forwarded-proto", incomingUrl.protocol.replace(":", ""));
-  headers.set("x-forwarded-for", buildForwardedFor(request));
-  headers.delete("cf-connecting-ip");
-  headers.delete("cf-ray");
-  headers.delete("cf-visitor");
-  headers.delete("x-real-ip");
-
-  if (route.stripAuthorization) headers.delete("authorization");
-  if (!route.forwardCookie) {
-    if (route.kind === "frontend-static" || route.kind === "frontend-asset-fallback") {
-      headers.delete("cookie");
-    }
-  }
-
-  if (route.disableCfCache) {
-    headers.set("cache-control", "no-store");
-  }
+  const headers = buildProxyHeaders(request, requestId, route, incomingUrl);
 
   const init = {
     method: request.method,
@@ -364,6 +353,52 @@ async function proxyRequest(request, { requestId, route, origin }) {
     statusText: upstreamResponse.statusText,
     headers: responseHeaders,
   });
+}
+
+async function proxyWebSocket(request, { requestId, route, origin }) {
+  const incomingUrl = new URL(request.url);
+  const upstreamUrl = new URL(origin);
+  upstreamUrl.protocol = upstreamUrl.protocol === "https:" ? "wss:" : "ws:";
+  upstreamUrl.pathname = route.preservePath
+    ? incomingUrl.pathname
+    : route.rewritePath || incomingUrl.pathname;
+  upstreamUrl.search = incomingUrl.search;
+
+  const headers = buildProxyHeaders(request, requestId, route, incomingUrl);
+
+  return fetch(
+    new Request(upstreamUrl.toString(), {
+      method: request.method,
+      headers,
+      body: canHaveBody(request.method) ? request.body : undefined,
+      redirect: "manual",
+    })
+  );
+}
+
+function buildProxyHeaders(request, requestId, route, incomingUrl) {
+  const headers = new Headers(request.headers);
+  headers.set("x-request-id", requestId);
+  headers.set("x-forwarded-host", incomingUrl.host);
+  headers.set("x-forwarded-proto", incomingUrl.protocol.replace(":", ""));
+  headers.set("x-forwarded-for", buildForwardedFor(request));
+  headers.delete("cf-connecting-ip");
+  headers.delete("cf-ray");
+  headers.delete("cf-visitor");
+  headers.delete("x-real-ip");
+
+  if (route.stripAuthorization) headers.delete("authorization");
+  if (!route.forwardCookie) {
+    if (route.kind === "frontend-static" || route.kind === "frontend-asset-fallback") {
+      headers.delete("cookie");
+    }
+  }
+
+  if (route.disableCfCache) {
+    headers.set("cache-control", "no-store");
+  }
+
+  return headers;
 }
 
 function buildForwardedFor(request) {
