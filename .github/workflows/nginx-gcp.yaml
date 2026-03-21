@@ -39,21 +39,3 @@ jobs:
           docker tag local/${IMAGE_NAME}:${TAG} \
             $DOCKERHUB_NAMESPACE/$IMAGE_NAME:$TAG
           docker push $DOCKERHUB_NAMESPACE/$IMAGE_NAME:$TAG
-
-      - name: Trigger Fly deployment
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          DEPLOY_TRIGGER_TOKEN: ${{ secrets.DEPLOY_TRIGGER_TOKEN }}
-        run: |
-          curl -sS -X POST \
-            -H "Authorization: Bearer ${DEPLOY_TRIGGER_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/Ghost-code94/ghostcache-fly-deploy/dispatches \
-            -d '{
-              "event_type": "deploy-fly",
-              "client_payload": {
-                "repo_name": "ghostcache-nginx",
-                "tag_or_source_image": "latest",
-                "docker_platform": "linux/amd64"
-              }
-            }'

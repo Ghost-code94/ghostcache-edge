@@ -45,6 +45,8 @@ docker build -t ghostcache-nginx:dev -f nginx/Dockerfile .
 - Keep OAuth/public callbacks on `https://ghostcache.app/...`
 - Do not switch OAuth redirect URLs to a `fly.dev` hostname
 - This proxy no longer depends on the GCP metadata server for upstream auth
+- `ghostcache-nginx` is no longer the intended public edge for `ghostcache.app`
+- do not trigger new Fly production deploys for this repo unless you are explicitly using it as rollback capacity
 
 ## Migration Notes
 
