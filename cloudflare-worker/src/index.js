@@ -358,7 +358,6 @@ async function proxyRequest(request, { requestId, route, origin }) {
 async function proxyWebSocket(request, { requestId, route, origin }) {
   const incomingUrl = new URL(request.url);
   const upstreamUrl = new URL(origin);
-  upstreamUrl.protocol = upstreamUrl.protocol === "https:" ? "wss:" : "ws:";
   upstreamUrl.pathname = route.preservePath
     ? incomingUrl.pathname
     : route.rewritePath || incomingUrl.pathname;
@@ -366,14 +365,11 @@ async function proxyWebSocket(request, { requestId, route, origin }) {
 
   const headers = buildProxyHeaders(request, requestId, route, incomingUrl);
 
-  return fetch(
-    new Request(upstreamUrl.toString(), {
-      method: request.method,
-      headers,
-      body: canHaveBody(request.method) ? request.body : undefined,
-      redirect: "manual",
-    })
-  );
+  return fetch(upstreamUrl.toString(), {
+    method: request.method,
+    headers,
+    redirect: "manual",
+  });
 }
 
 function buildProxyHeaders(request, requestId, route, incomingUrl) {
