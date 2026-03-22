@@ -24,12 +24,18 @@ The staging deploy workflow needs:
 
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`
+- `EDGE_SHARED_SECRET`
 
 The Cloudflare API token must be able to:
 
 - edit Workers scripts
 - edit Workers routes in the `ghostcache.app` zone
 - read the `ghostcache.app` zone
+
+`EDGE_SHARED_SECRET` is synced into the Worker as a Cloudflare secret during deploy
+and forwarded to `ghostcache-api` as `X-Ghostcache-Edge-Auth`. The Worker also
+forwards `X-Ghostcache-Edge-Host`, which the API can validate against an allowed
+host list such as `ghostcache.app`.
 
 ### Local Usage
 

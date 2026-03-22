@@ -96,6 +96,7 @@ async function handleRequest(request, env, ctx) {
   }
 
   return proxyRequest(request, {
+    env,
     requestId,
     route,
     origin: origins[route.origin],
@@ -257,6 +258,11 @@ function requireEnv(env, key) {
   return value.replace(/\/+$/, "");
 }
 
+function optionalEnv(env, key) {
+  const value = String(env[key] || "").trim();
+  return value || "";
+}
+
 function isWebSocketRequest(request) {
   return request.headers.get("upgrade")?.toLowerCase() === "websocket";
 }
@@ -304,7 +310,7 @@ function hasDeclaredBodyTooLarge(request, maxBodyBytes) {
   return Number.isFinite(length) && length > maxBodyBytes;
 }
 
-async function proxyRequest(request, { requestId, route, origin }) {
+async function proxyRequest(request, { env, requestId, route, origin }) {
   const incomingUrl = new URL(request.url);
   const upstreamUrl = new URL(origin);
   upstreamUrl.pathname = route.preservePath
@@ -312,7 +318,7 @@ async function proxyRequest(request, { requestId, route, origin }) {
     : route.rewritePath || incomingUrl.pathname;
   upstreamUrl.search = incomingUrl.search;
 
-  const headers = buildProxyHeaders(request, requestId, route, incomingUrl);
+  const headers = buildProxyHeaders(request, requestId, route, incomingUrl, env);
 
   const init = {
     method: request.method,
@@ -355,7 +361,7 @@ async function proxyRequest(request, { requestId, route, origin }) {
   });
 }
 
-async function proxyWebSocket(request, { requestId, route, origin }) {
+async function proxyWebSocket(request, { env, requestId, route, origin }) {
   const incomingUrl = new URL(request.url);
   const upstreamUrl = new URL(origin);
   upstreamUrl.pathname = route.preservePath
@@ -363,7 +369,7 @@ async function proxyWebSocket(request, { requestId, route, origin }) {
     : route.rewritePath || incomingUrl.pathname;
   upstreamUrl.search = incomingUrl.search;
 
-  const headers = buildProxyHeaders(request, requestId, route, incomingUrl);
+  const headers = buildProxyHeaders(request, requestId, route, incomingUrl, env);
 
   return fetch(upstreamUrl.toString(), {
     method: request.method,
@@ -372,7 +378,7 @@ async function proxyWebSocket(request, { requestId, route, origin }) {
   });
 }
 
-function buildProxyHeaders(request, requestId, route, incomingUrl) {
+function buildProxyHeaders(request, requestId, route, incomingUrl, env) {
   const headers = new Headers(request.headers);
   headers.set("x-request-id", requestId);
   headers.set("x-forwarded-host", incomingUrl.host);
@@ -392,6 +398,18 @@ function buildProxyHeaders(request, requestId, route, incomingUrl) {
 
   if (route.disableCfCache) {
     headers.set("cache-control", "no-store");
+  }
+
+  if (route.origin === "api") {
+    const edgeHost = incomingUrl.hostname.toLowerCase();
+    headers.set("x-ghostcache-edge-host", edgeHost);
+
+    const edgeSecret = optionalEnv(env, "EDGE_SHARED_SECRET");
+    if (edgeSecret) {
+      headers.set("x-ghostcache-edge-auth", edgeSecret);
+    } else {
+      headers.delete("x-ghostcache-edge-auth");
+    }
   }
 
   return headers;
