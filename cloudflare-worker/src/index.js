@@ -89,6 +89,7 @@ async function handleRequest(request, env, ctx) {
 
   if (route.kind === "websocket") {
     return proxyWebSocket(request, {
+      env,
       requestId,
       route,
       origin: origins[route.origin],
