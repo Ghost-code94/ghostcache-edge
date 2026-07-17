@@ -5,9 +5,10 @@
   "scripts": {
     "deploy:staging": "wrangler deploy",
     "dev": "wrangler dev --port 8787",
+    "test": "node --test",
     "tail:staging": "wrangler tail ghostcache-edge-staging"
   },
   "devDependencies": {
-    "wrangler": "^4.8.0"
+    "wrangler": "4.112.0"
   }
 }

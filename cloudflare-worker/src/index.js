@@ -61,10 +61,6 @@ export default {
 };
 
 async function handleRequest(request, env, ctx) {
-  const origins = {
-    api: requireEnv(env, "API_URL"),
-    frontend: requireEnv(env, "FRONTEND_URL"),
-  };
   const url = new URL(request.url);
   const requestId = request.headers.get("x-request-id") || crypto.randomUUID();
   const route = classifyRoute(request, url);
@@ -92,7 +88,7 @@ async function handleRequest(request, env, ctx) {
       env,
       requestId,
       route,
-      origin: origins[route.origin],
+      target: resolveOriginTarget(env, route.origin),
     });
   }
 
@@ -100,13 +96,15 @@ async function handleRequest(request, env, ctx) {
     env,
     requestId,
     route,
-    origin: origins[route.origin],
+    target: resolveOriginTarget(env, route.origin),
   });
 }
 
 function classifyRoute(request, url) {
   const { pathname } = url;
   const isPost = request.method.toUpperCase() === "POST";
+  const isFrontendRead = isReadMethod(request.method);
+  const isNavigation = isNavigationRequest(request);
 
   if (pathname === "/healthz") {
     return { kind: "health" };
@@ -136,15 +134,25 @@ function classifyRoute(request, url) {
     return apiCompatRoute("/api/login", "compat-login");
   }
 
+  if (pathname === "/login" && isFrontendRead) {
+    return frontendShellRoute("frontend-shell");
+  }
+
   if (pathname === "/logout" && isPost) {
     return apiCompatRoute("/api/logout", "compat-logout");
   }
 
+  if (pathname === "/logout" && isFrontendRead) {
+    return frontendShellRoute("frontend-shell");
+  }
+
   if (pathname === "/user-info") {
+    if (isNavigation) return frontendShellRoute("user-info-navigation");
     return apiCompatRoute("/api/user-info", "compat-user-info");
   }
 
   if (pathname === "/auth/csrf") {
+    if (isNavigation) return frontendShellRoute("auth-csrf-navigation");
     return apiCompatRoute("/api/auth/csrf", "compat-auth-csrf");
   }
 
@@ -160,15 +168,8 @@ function classifyRoute(request, url) {
     };
   }
 
-  if (pathname.startsWith("/maps/view/")) {
-    return {
-      kind: "frontend-shell",
-      origin: "frontend",
-      preservePath: true,
-      noStore: true,
-      disableCfCache: true,
-      routeLabel: "maps-view",
-    };
+  if (pathname.startsWith("/maps/view/") && isFrontendRead) {
+    return frontendShellRoute("maps-view");
   }
 
   if (pathname === "/asset-manifest.json") {
@@ -193,18 +194,6 @@ function classifyRoute(request, url) {
     };
   }
 
-  if (looksLikeFrontendAsset(pathname)) {
-    return {
-      kind: "frontend-asset-fallback",
-      origin: "frontend",
-      preservePath: true,
-      noStore: true,
-      disableCfCache: true,
-      stripAuthorization: true,
-      routeLabel: "frontend-asset-fallback",
-    };
-  }
-
   if (pathname.startsWith("/api/")) {
     const uploadPolicy = UPLOAD_LIMITS.get(pathname);
     return {
@@ -222,6 +211,7 @@ function classifyRoute(request, url) {
   }
 
   if (matchesApiCompatPath(pathname)) {
+    if (isNavigation) return frontendShellRoute("frontend-navigation");
     return {
       kind: "api-compat-prefix",
       origin: "api",
@@ -232,14 +222,15 @@ function classifyRoute(request, url) {
     };
   }
 
-  return {
-    kind: "frontend-shell",
-    origin: "frontend",
-    preservePath: true,
-    noStore: true,
-    disableCfCache: true,
-    routeLabel: "frontend-shell",
-  };
+  if (looksLikeFrontendAsset(pathname)) {
+    return frontendResourceRoute("frontend-asset-fallback");
+  }
+
+  if ((pathname === "/" && isFrontendRead) || isNavigation) {
+    return frontendShellRoute("frontend-shell");
+  }
+
+  return frontendResourceRoute("frontend-resource");
 }
 
 function apiCompatRoute(rewritePath, label) {
@@ -247,6 +238,28 @@ function apiCompatRoute(rewritePath, label) {
     kind: label,
     origin: "api",
     rewritePath,
+    noStore: true,
+    disableCfCache: true,
+    routeLabel: label,
+  };
+}
+
+function frontendShellRoute(label) {
+  return {
+    kind: "frontend-shell",
+    origin: "frontend",
+    rewritePath: "/index.html",
+    noStore: true,
+    disableCfCache: true,
+    routeLabel: label,
+  };
+}
+
+function frontendResourceRoute(label) {
+  return {
+    kind: "frontend-resource",
+    origin: "frontend",
+    preservePath: true,
     noStore: true,
     disableCfCache: true,
     routeLabel: label,
@@ -264,8 +277,75 @@ function optionalEnv(env, key) {
   return value || "";
 }
 
+function resolveOriginTarget(env, originName) {
+  if (originName === "api") {
+    return urlOriginTarget(requireEnv(env, "API_URL"));
+  }
+
+  if (originName !== "frontend") {
+    throw new Error(`Unsupported origin: ${originName}`);
+  }
+
+  const service = env.FRONTEND_SERVICE;
+  const fallbackUrl = optionalEnv(env, "FRONTEND_URL");
+  if (service && typeof service.fetch === "function") {
+    return {
+      kind: "service",
+      fetch: async (request) => {
+        try {
+          return await service.fetch(request);
+        } catch (error) {
+          if (!fallbackUrl || !isReadMethod(request.method)) throw error;
+          return fetch(rebaseReadRequest(request, fallbackUrl));
+        }
+      },
+    };
+  }
+
+  if (fallbackUrl) return urlOriginTarget(fallbackUrl);
+
+  throw new Error("Missing frontend origin: configure FRONTEND_SERVICE or FRONTEND_URL");
+}
+
+function urlOriginTarget(origin) {
+  const normalizedOrigin = String(origin).replace(/\/+$/, "");
+  return {
+    kind: "url",
+    baseUrl: normalizedOrigin,
+    fetch: (request) => fetch(request),
+  };
+}
+
+function rebaseReadRequest(request, origin) {
+  const rebasedUrl = new URL(origin);
+  const sourceUrl = new URL(request.url);
+  rebasedUrl.pathname = sourceUrl.pathname;
+  rebasedUrl.search = sourceUrl.search;
+  return new Request(rebasedUrl.toString(), {
+    method: request.method,
+    headers: request.headers,
+    redirect: "manual",
+  });
+}
+
 function isWebSocketRequest(request) {
   return request.headers.get("upgrade")?.toLowerCase() === "websocket";
+}
+
+function isReadMethod(method) {
+  return ["GET", "HEAD"].includes(String(method || "").toUpperCase());
+}
+
+function isNavigationRequest(request) {
+  if (!isReadMethod(request.method)) return false;
+
+  const fetchMode = request.headers.get("sec-fetch-mode")?.toLowerCase();
+  const fetchDestination = request.headers.get("sec-fetch-dest")?.toLowerCase();
+  if (fetchMode === "navigate" || fetchDestination === "document") return true;
+
+  return request.headers.get("accept")
+    ?.split(",")
+    .some((value) => value.trim().toLowerCase().startsWith("text/html")) || false;
 }
 
 function matchesApiCompatPath(pathname) {
@@ -274,7 +354,8 @@ function matchesApiCompatPath(pathname) {
 }
 
 function looksLikeFrontendAsset(pathname) {
-  return /^\/(?!media\/).+\.(png|jpg|jpeg|gif|webp|svg|ico|woff2|woff|ttf|eot)$/i.test(pathname);
+  const finalSegment = pathname.split("/").pop();
+  return Boolean(finalSegment && finalSegment.includes("."));
 }
 
 function shouldDisableCaching(pathname) {
@@ -311,9 +392,9 @@ function hasDeclaredBodyTooLarge(request, maxBodyBytes) {
   return Number.isFinite(length) && length > maxBodyBytes;
 }
 
-async function proxyRequest(request, { env, requestId, route, origin }) {
+async function proxyRequest(request, { env, requestId, route, target }) {
   const incomingUrl = new URL(request.url);
-  const upstreamUrl = new URL(origin);
+  const upstreamUrl = new URL(target.kind === "service" ? incomingUrl.origin : target.baseUrl);
   upstreamUrl.pathname = route.preservePath
     ? incomingUrl.pathname
     : route.rewritePath || incomingUrl.pathname;
@@ -329,18 +410,12 @@ async function proxyRequest(request, { env, requestId, route, origin }) {
     cf: cfOptionsFor(route),
   };
 
-  const upstreamResponse = await fetch(new Request(upstreamUrl.toString(), init));
+  const upstreamResponse = await target.fetch(new Request(upstreamUrl.toString(), init));
   const responseHeaders = new Headers(upstreamResponse.headers);
   responseHeaders.set("x-request-id", requestId);
   responseHeaders.set("x-ghostcache-route", route.routeLabel || route.kind);
 
-  if (route.noStore) {
-    responseHeaders.set("cache-control", "no-store, private, max-age=0");
-    responseHeaders.set("pragma", "no-cache");
-    responseHeaders.set("expires", "0");
-  } else if (route.cacheControl) {
-    responseHeaders.set("cache-control", route.cacheControl);
-  }
+  applyResponseCachePolicy(responseHeaders, route, upstreamResponse.status);
 
   responseHeaders.set("x-content-type-options", "nosniff");
   responseHeaders.set("x-frame-options", "DENY");
@@ -362,9 +437,9 @@ async function proxyRequest(request, { env, requestId, route, origin }) {
   });
 }
 
-async function proxyWebSocket(request, { env, requestId, route, origin }) {
+async function proxyWebSocket(request, { env, requestId, route, target }) {
   const incomingUrl = new URL(request.url);
-  const upstreamUrl = new URL(origin);
+  const upstreamUrl = new URL(target.baseUrl);
   upstreamUrl.pathname = route.preservePath
     ? incomingUrl.pathname
     : route.rewritePath || incomingUrl.pathname;
@@ -390,11 +465,13 @@ function buildProxyHeaders(request, requestId, route, incomingUrl, env) {
   headers.delete("cf-visitor");
   headers.delete("x-real-ip");
 
-  if (route.stripAuthorization) headers.delete("authorization");
-  if (!route.forwardCookie) {
-    if (route.kind === "frontend-static" || route.kind === "frontend-asset-fallback") {
-      headers.delete("cookie");
-    }
+  if (route.origin === "frontend") {
+    headers.delete("authorization");
+    headers.delete("cookie");
+    headers.delete("x-ghostcache-edge-auth");
+    headers.delete("x-ghostcache-edge-host");
+  } else if (route.stripAuthorization) {
+    headers.delete("authorization");
   }
 
   if (route.disableCfCache) {
@@ -414,6 +491,32 @@ function buildProxyHeaders(request, requestId, route, incomingUrl, env) {
   }
 
   return headers;
+}
+
+function applyResponseCachePolicy(headers, route, status) {
+  if (route.noStore) {
+    setNoStore(headers, true);
+    return;
+  }
+
+  if (!route.cacheControl) return;
+
+  if (isSuccessfulCacheStatus(status)) {
+    headers.set("cache-control", route.cacheControl);
+    return;
+  }
+
+  setNoStore(headers, false);
+}
+
+function isSuccessfulCacheStatus(status) {
+  return (status >= 200 && status < 300) || status === 304;
+}
+
+function setNoStore(headers, isPrivate) {
+  headers.set("cache-control", `no-store, ${isPrivate ? "private, " : ""}max-age=0`);
+  headers.set("pragma", "no-cache");
+  headers.set("expires", "0");
 }
 
 function buildForwardedFor(request) {
@@ -447,3 +550,10 @@ function jsonError(status, message, requestId) {
     },
   });
 }
+
+export {
+  applyResponseCachePolicy,
+  classifyRoute,
+  isNavigationRequest,
+  resolveOriginTarget,
+};

@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import worker, { classifyRoute } from "../src/index.js";
+
+const API_URL = "https://api.example.test";
+const FRONTEND_URL = "https://frontend.example.test";
+
+function request(path, options = {}) {
+  const headers = new Headers(options.headers);
+  headers.set("x-request-id", options.requestId || "test-request-id");
+  return new Request(`https://ghostcache.app${path}`, {
+    ...options,
+    headers,
+  });
+}
+
+function serviceBinding(responder = () => new Response("ok")) {
+  const requests = [];
+  return {
+    requests,
+    async fetch(upstreamRequest) {
+      requests.push(upstreamRequest);
+      return responder(upstreamRequest);
+    },
+  };
+}
+
+test("frontend service binding is preferred and SPA navigations request index.html", async () => {
+  const frontend = serviceBinding(() => new Response("shell", {
+    headers: { "content-type": "text/html" },
+  }));
+
+  const response = await worker.fetch(request("/dashboard?tab=recent", {
+    headers: {
+      accept: "text/html,application/xhtml+xml",
+      authorization: "Bearer should-not-leak",
+      cookie: "csrf_token=should-not-leak",
+      "sec-fetch-dest": "document",
+      "sec-fetch-mode": "navigate",
+    },
+  }), {
+    API_URL,
+    FRONTEND_URL,
+    FRONTEND_SERVICE: frontend,
+  }, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("x-ghostcache-route"), "frontend-shell");
+  assert.equal(response.headers.get("cache-control"), "no-store, private, max-age=0");
+  assert.equal(frontend.requests.length, 1);
+
+  const upstream = frontend.requests[0];
+  assert.equal(new URL(upstream.url).origin, "https://ghostcache.app");
+  assert.equal(new URL(upstream.url).pathname, "/index.html");
+  assert.equal(new URL(upstream.url).search, "?tab=recent");
+  assert.equal(upstream.headers.get("authorization"), null);
+  assert.equal(upstream.headers.get("cookie"), null);
+  assert.equal(upstream.headers.get("x-forwarded-host"), "ghostcache.app");
+  assert.equal(upstream.headers.get("x-forwarded-proto"), "https");
+});
+
+test("FRONTEND_URL remains the fallback when no service binding is configured", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let upstreamRequest;
+  globalThis.fetch = async (candidate) => {
+    upstreamRequest = candidate;
+    return new Response("fallback shell", { status: 200 });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const response = await worker.fetch(request("/", {
+    headers: { accept: "text/html" },
+  }), {
+    API_URL,
+    FRONTEND_URL,
+  }, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(new URL(upstreamRequest.url).origin, FRONTEND_URL);
+  assert.equal(new URL(upstreamRequest.url).pathname, "/index.html");
+});
+
+test("read-only frontend requests fall back to FRONTEND_URL when the binding throws", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let fallbackRequest;
+  globalThis.fetch = async (candidate) => {
+    fallbackRequest = candidate;
+    return new Response("fallback shell", { status: 200 });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const frontend = serviceBinding(() => {
+    throw new Error("binding unavailable");
+  });
+  const response = await worker.fetch(request("/settings?tab=security", {
+    headers: {
+      accept: "text/html",
+      authorization: "Bearer should-not-leak",
+      cookie: "csrf_token=should-not-leak",
+    },
+  }), {
+    API_URL,
+    FRONTEND_URL,
+    FRONTEND_SERVICE: frontend,
+  }, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(new URL(fallbackRequest.url).origin, FRONTEND_URL);
+  assert.equal(new URL(fallbackRequest.url).pathname, "/index.html");
+  assert.equal(new URL(fallbackRequest.url).search, "?tab=security");
+  assert.equal(fallbackRequest.headers.get("authorization"), null);
+  assert.equal(fallbackRequest.headers.get("cookie"), null);
+});
+
+test("missing immutable assets stay 404, do not fail over, and are changed to no-store", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let fallbackCalls = 0;
+  globalThis.fetch = async () => {
+    fallbackCalls += 1;
+    return new Response("unexpected fallback");
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const frontend = serviceBinding(() => new Response("missing", {
+    status: 404,
+    headers: { "cache-control": "public, max-age=31536000, immutable" },
+  }));
+
+  const response = await worker.fetch(request("/assets/missing.js", {
+    headers: {
+      accept: "*/*",
+      authorization: "Bearer should-not-leak",
+      cookie: "csrf_token=should-not-leak",
+      "sec-fetch-dest": "script",
+      "sec-fetch-mode": "no-cors",
+    },
+  }), {
+    API_URL,
+    FRONTEND_URL,
+    FRONTEND_SERVICE: frontend,
+  }, {});
+
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get("cache-control"), "no-store, max-age=0");
+  assert.equal(new URL(frontend.requests[0].url).pathname, "/assets/missing.js");
+  assert.equal(frontend.requests[0].headers.get("authorization"), null);
+  assert.equal(frontend.requests[0].headers.get("cookie"), null);
+  assert.equal(fallbackCalls, 0);
+});
+
+test("successful versioned assets retain immutable caching", async () => {
+  const frontend = serviceBinding(() => new Response("asset", { status: 200 }));
+
+  const response = await worker.fetch(request("/assets/app-123.js"), {
+    API_URL,
+    FRONTEND_SERVICE: frontend,
+  }, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
+});
+
+test("navigation signals resolve API compatibility path collisions", () => {
+  const navigation = request("/password-reset/token", {
+    headers: {
+      accept: "text/html",
+      "sec-fetch-mode": "navigate",
+    },
+  });
+  const apiFetch = request("/password-reset/token", {
+    headers: { accept: "application/json" },
+  });
+  const explicitApiNavigation = request("/api/password-reset/token", {
+    headers: {
+      accept: "text/html",
+      "sec-fetch-mode": "navigate",
+    },
+  });
+
+  const navigationRoute = classifyRoute(navigation, new URL(navigation.url));
+  const apiFetchRoute = classifyRoute(apiFetch, new URL(apiFetch.url));
+  const explicitApiRoute = classifyRoute(explicitApiNavigation, new URL(explicitApiNavigation.url));
+
+  assert.equal(navigationRoute.origin, "frontend");
+  assert.equal(navigationRoute.rewritePath, "/index.html");
+  assert.equal(apiFetchRoute.origin, "api");
+  assert.equal(apiFetchRoute.rewritePath, "/api/password-reset/token");
+  assert.equal(explicitApiRoute.origin, "api");
+  assert.equal(explicitApiRoute.preservePath, true);
+});
+
+test("file-like navigations keep their path so missing assets do not become the SPA", () => {
+  const assetNavigation = request("/missing.js", {
+    headers: {
+      accept: "text/html",
+      "sec-fetch-mode": "navigate",
+    },
+  });
+
+  const route = classifyRoute(assetNavigation, new URL(assetNavigation.url));
+
+  assert.equal(route.origin, "frontend");
+  assert.equal(route.preservePath, true);
+  assert.equal(route.rewritePath, undefined);
+});
+
+test("all frontend route classes strip credentials", async () => {
+  const frontend = serviceBinding(() => new Response("ok"));
+  const cases = [
+    ["/dashboard", { accept: "text/html", "sec-fetch-mode": "navigate" }],
+    ["/maps/view/public-id", { accept: "text/html" }],
+    ["/asset-manifest.json", { accept: "application/json" }],
+    ["/assets/app.js", { accept: "*/*" }],
+    ["/robots.txt", { accept: "text/plain" }],
+  ];
+
+  for (const [path, routeHeaders] of cases) {
+    await worker.fetch(request(path, {
+      headers: {
+        ...routeHeaders,
+        authorization: "Bearer should-not-leak",
+        cookie: "csrf_token=should-not-leak",
+      },
+    }), {
+      API_URL,
+      FRONTEND_SERVICE: frontend,
+    }, {});
+  }
+
+  assert.equal(frontend.requests.length, cases.length);
+  for (const upstream of frontend.requests) {
+    assert.equal(upstream.headers.get("authorization"), null);
+    assert.equal(upstream.headers.get("cookie"), null);
+  }
+});
+
+test("non-navigation compatibility requests still use the API origin", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const frontend = serviceBinding(() => {
+    throw new Error("frontend binding must not receive API compatibility requests");
+  });
+  let upstreamRequest;
+  globalThis.fetch = async (candidate) => {
+    upstreamRequest = candidate;
+    return new Response(JSON.stringify({ ok: true }), {
+      headers: { "content-type": "application/json" },
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const response = await worker.fetch(request("/user/42", {
+    headers: {
+      accept: "application/json",
+      cookie: "auth_session_cookie=session-value",
+    },
+  }), {
+    API_URL,
+    FRONTEND_SERVICE: frontend,
+  }, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(new URL(upstreamRequest.url).origin, API_URL);
+  assert.equal(new URL(upstreamRequest.url).pathname, "/api/user/42");
+  assert.equal(upstreamRequest.headers.get("cookie"), "auth_session_cookie=session-value");
+  assert.equal(frontend.requests.length, 0);
+});

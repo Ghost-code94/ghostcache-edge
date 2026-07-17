@@ -1,12 +1,13 @@
-# Cloudflare Worker Draft
+# Cloudflare Edge Worker
 
-This folder is a draft replacement for the current Nginx edge proxy.
+This folder contains the Cloudflare Worker replacement for the Nginx edge proxy.
 
 It does not modify the live Nginx config in [nginx.conf](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/nginx/nginx.conf).
 
-## Staging Deployment
+## Deployment
 
-This draft is deployable as a separate staging Worker:
+The existing service keeps its original `ghostcache-edge-staging` name so the
+migration updates the same Worker instead of creating a replacement:
 
 - Worker name: `ghostcache-edge-staging`
 - target surface: Cloudflare `workers.dev`
@@ -17,6 +18,9 @@ This draft is deployable as a separate staging Worker:
 
 The staging route remains available even after production hostnames are attached,
 so you can keep validating behavior on `edge-staging.ghostcache.app`.
+
+API requests are forwarded to `https://dev.ghostcache.app`. Frontend requests
+use the private `ghostcache-frontend-static` Worker through a service binding.
 
 ### GitHub Actions Secrets
 
@@ -66,7 +70,7 @@ It deploys on:
 
 ## Scope
 
-The Worker draft is intended to cover:
+The Worker covers:
 
 - API vs frontend origin routing
 - auth compatibility rewrites
@@ -76,7 +80,49 @@ The Worker draft is intended to cover:
 - basic security headers
 - explicit route-policy handling for critical parity paths
 
-## Critical Paths Drafted
+## Frontend Origin Binding
+
+Frontend requests prefer the optional `FRONTEND_SERVICE` Cloudflare service
+binding. The checked-in Wrangler configuration binds it to the Worker service
+named `ghostcache-frontend-static`:
+
+```toml
+[[services]]
+binding = "FRONTEND_SERVICE"
+service = "ghostcache-frontend-static"
+```
+
+`FRONTEND_URL` remains configured as a non-destructive Fly fallback. The Worker
+uses it whenever the binding is absent, such as local tests, rollback
+environments, or a Wrangler configuration that intentionally omits the binding.
+Read-only frontend requests also fall back when the binding throws; HTTP error
+responses are returned as-is and do not trigger a second origin request. Deploy
+`ghostcache-frontend-static` before deploying this configuration because
+Cloudflare must resolve a configured service binding at deploy time.
+
+The static service receives frontend requests only. The edge Worker removes
+`Cookie`, `Authorization`, and inbound GhostCache edge-proof headers before that
+request crosses the binding or reaches the fallback frontend origin.
+
+## SPA And Compatibility Routing
+
+Browser document navigations are identified from `GET`/`HEAD` plus
+`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`, or an HTML `Accept`
+header. Those requests are sent to `/index.html`; query parameters are retained.
+The root path and known UI routes such as `GET /login`, `GET /logout`, and
+`GET /maps/view/*` use the same shell behavior.
+
+Non-navigation requests under the legacy API compatibility prefixes continue to
+be rewritten to `/api/*`. This lets a document navigation to a client route such
+as `/password-reset/...` receive the SPA while an application fetch to the same
+path still reaches the API. Explicit `/api/*` paths always remain API routes.
+
+File-like paths retain their original path instead of falling back to the SPA,
+so missing JavaScript, CSS, images, fonts, and metadata remain `404`. Immutable
+cache headers are applied only to successful versioned-asset responses; error
+responses are forced to `no-store`.
+
+## Critical Paths
 
 The current scaffold now models these high-risk areas explicitly:
 
@@ -105,7 +151,7 @@ The current scaffold now models these high-risk areas explicitly:
 
 ## Important Gaps
 
-This is only a migration scaffold. It does not yet fully replicate:
+The Worker does not yet fully replicate:
 
 - Cloudflare-native rate limiting and WAF behavior
 - per-user media cache keys from Nginx
@@ -132,19 +178,34 @@ Keep these in Worker code:
 
 ## Current Migration Stance
 
-This draft is intentionally conservative:
+The migration is intentionally conservative:
 
 - sensitive routes default to `no-store`
 - media caching is disabled first instead of guessed
 - compatibility aliases are explicit
 - static asset caching is preserved where low-risk
+- frontend binding cutover retains the existing Fly origin fallback
+- SPA navigation rewrites no longer depend on the frontend origin server
 
 That is the right direction for a first cutover candidate. Performance tuning and
 cache reintroduction should come after parity testing.
 
+## Tests
+
+The routing and origin-boundary tests use Node's built-in test runner:
+
+```bash
+npm test
+```
+
+They cover service-binding preference, Fly fallback, SPA navigation rewrites,
+API compatibility collisions, missing-asset behavior, response caching, and
+credential stripping across frontend route classes. The Cloudflare deployment
+workflow runs this suite before syncing secrets or deploying the Worker.
+
 ## Files
 
-- Worker implementation draft: [src/index.js](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/src/index.js)
+- Worker implementation: [src/index.js](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/src/index.js)
 - Deployable Wrangler config: [wrangler.toml](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/wrangler.toml)
 - Wrangler config example: [wrangler.toml.example](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/wrangler.toml.example)
 - Worker package metadata: [package.json](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/package.json)

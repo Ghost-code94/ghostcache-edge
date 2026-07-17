@@ -2,8 +2,13 @@ name = "ghostcache-edge"
 main = "src/index.js"
 compatibility_date = "2026-03-20"
 
+[[services]]
+binding = "FRONTEND_SERVICE"
+service = "ghostcache-frontend-static"
+
 [vars]
-API_URL = "https://ghostcache-api.fly.dev"
+API_URL = "https://dev.ghostcache.app"
+# Used when FRONTEND_SERVICE is absent in local or rollback environments.
 FRONTEND_URL = "https://ghostcache-frontend.fly.dev"
 
 routes = [

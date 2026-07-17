@@ -9,6 +9,11 @@ routes = [
   { pattern = "www.ghostcache.app/*", zone_name = "ghostcache.app" }
 ]
 
+[[services]]
+binding = "FRONTEND_SERVICE"
+service = "ghostcache-frontend-static"
+
 [vars]
-API_URL = "https://ghostcache-api.fly.dev"
+API_URL = "https://dev.ghostcache.app"
+# Used when FRONTEND_SERVICE is not bound, including local and rollback deployments.
 FRONTEND_URL = "https://ghostcache-frontend.fly.dev"

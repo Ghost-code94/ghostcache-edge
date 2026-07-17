@@ -14,12 +14,18 @@ This repo is intended to evolve independently from BAAS while preserving the cur
 
 ## Deployment Model
 
-This repo can now run as a Fly edge proxy in front of the existing Fly apps:
+The intended public edge is now the Cloudflare Worker under
+`cloudflare-worker/`:
 
-- `ghostcache-nginx` terminates public HTTP traffic for `ghostcache.app`
-- upstream API target defaults to `https://ghostcache-api.fly.dev`
-- upstream frontend target defaults to `https://ghostcache-frontend.fly.dev`
-- public TLS should be handled by Fly certificates, not by the container
+- `ghostcache.app` and `www.ghostcache.app` terminate at Cloudflare
+- API traffic is forwarded to `https://dev.ghostcache.app`
+- frontend traffic uses an internal Cloudflare service binding to the private
+  `ghostcache-frontend-static` asset Worker
+- the existing Fly frontend URL remains configured only as a temporary rollback
+  origin while the static deployment is validated
+
+The Nginx container and Fly configuration remain in the repository for rollback.
+They are not deleted by the Cloudflare cutover.
 
 The legacy GCP runtime notes below are historical:
 
@@ -55,16 +61,24 @@ docker build -t ghostcache-nginx:dev -f nginx/Dockerfile .
 3. Move/retire `BAAS/.github/workflows/nginx.yaml` once cutover is confirmed.
 4. Optionally remove `BAAS/nginx` after successful cutover.
 
-## Cloudflare Worker Draft
+## Cloudflare Worker
 
-A non-production Cloudflare Worker replacement draft lives under:
+The Cloudflare edge implementation lives under:
 
 - [cloudflare-worker/README.md](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/README.md)
 - [cloudflare-worker/src/index.js](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/src/index.js)
 
-This is only a migration scaffold. It does not modify the live Nginx config.
+It does not modify the Nginx configuration or destroy the existing container.
 
-The draft is now deployable as an isolated staging Worker on `workers.dev` via:
+Frontend-origin traffic now prefers the `FRONTEND_SERVICE` Cloudflare service
+binding targeting `ghostcache-frontend-static`. `FRONTEND_URL` remains the Fly
+fallback when that binding is absent. The Worker owns SPA `/index.html` rewrites,
+keeps missing assets as `404`, and removes browser credentials before forwarding
+any frontend-origin request.
+
+The existing Worker service retains its legacy `ghostcache-edge-staging` name to
+avoid replacing a live Cloudflare service during this migration. It is deployed
+through:
 
 - [cloudflare-worker/wrangler.toml](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/wrangler.toml)
 - [cloudflare-worker/package.json](/Users/ghost/Founder/ghostcacheApp/ghostcache-nginx/cloudflare-worker/package.json)
