@@ -1,10 +1,10 @@
-# GhostCache Cloudflare Edge
+# GhostCache Edge
 
-This repository owns the Cloudflare Worker that routes the public frontend and
-API traffic. The former Nginx/Fly container has been retired; frontend assets
-are served by the private `ghostcache-frontend-static` Worker binding.
+This repository owns the Cloudflare Worker at the public GhostCache boundary.
+It serves the static frontend through a private service binding and routes API,
+media, OAuth, payment, and WebSocket traffic to the selected API runtime.
 
-## Host Routing
+## Routing
 
 | Browser host | Frontend | API and WebSocket origin |
 | --- | --- | --- |
@@ -12,49 +12,66 @@ are served by the private `ghostcache-frontend-static` Worker binding.
 | `www.ghostcache.app` | `FRONTEND_SERVICE` | `https://dev.ghostcache.app` |
 | `aws-dev.ghostcache.app` | `FRONTEND_SERVICE` | AWS ALB through `aws-origin-dev.ghostcache.app` |
 
-For AWS requests, the Worker uses Cloudflare `resolveOverride`. The URL and
-`Host` remain `aws-dev.ghostcache.app`, while DNS resolution uses the Terraform
-managed origin alias. This avoids Worker recursion and preserves the hostname
-validated by the embedded API gateway. The origin alias is not a client URL.
-For API subrequests, the Worker replaces spoofable forwarding values and seeds
-`X-Real-IP` from Cloudflare's connection address so Cloudflare writes the same
-strict value to `CF-Connecting-IP` at the origin.
+The Worker keeps the browser-visible host unchanged. For the AWS preview it
+uses Cloudflare `resolveOverride` to resolve the Terraform-managed origin alias
+without recursively invoking the public Worker route.
 
-Frontend requests never receive API credentials. The Worker removes cookies,
-authorization, and inbound edge-proof headers before invoking the static
-service binding.
+## Responsibilities
 
-## Deployment
+- Select the Fly or AWS API origin from the request hostname.
+- Serve SPA navigation and static assets through `FRONTEND_SERVICE`.
+- Preserve WebSocket upgrades for `/ws` routes.
+- Apply compatibility rewrites for legacy API paths.
+- Prevent caching of authentication, media, upload, agent, and payment traffic.
+- Strip browser credentials before frontend service-binding requests.
+- Replace spoofable forwarding headers before API subrequests.
+- Forward the edge proof headers expected by the API boundary.
 
-The checked-in Wrangler configuration retains the existing
-`ghostcache-edge-staging` Worker name and defines all public routes. The GitHub
-Actions workflow deploys it on relevant `main` changes or manual dispatch.
+Cloudflare supplies the connection address. The Worker discards client-provided
+forwarding values, seeds the same-zone API subrequest from that address, and
+allows Cloudflare to write the canonical `CF-Connecting-IP` value received by
+the embedded API gateway.
 
-Required repository secrets:
+## Cloudflare Resources
+
+The deployed Worker service is still named `ghostcache-edge-staging`. That is a
+legacy Cloudflare resource identifier retained to avoid replacing the live
+Worker while it owns production routes. Repository naming and the deployed
+resource identifier are intentionally independent.
+
+`FRONTEND_SERVICE` must resolve to `ghostcache-frontend-static`. Deploy the
+frontend Worker before deploying this repository. The AWS runtime must be
+active before testing `aws-dev.ghostcache.app` because Terraform owns its origin
+alias, ALB, and API service.
+
+## Configuration
+
+Runtime variables in [wrangler.toml](wrangler.toml):
+
+- `API_URL`: Fly API origin.
+- `AWS_ORIGIN_HOST`: same-zone AWS origin alias used by `resolveOverride`.
+
+Required GitHub Actions secrets:
 
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`
 - `EDGE_SHARED_SECRET`
 
 The Cloudflare token needs Workers script and route edit access plus zone read
-access for `ghostcache.app`. `EDGE_SHARED_SECRET` is forwarded only to API
-origins as `X-Ghostcache-Edge-Auth`.
-The value must match the API secret in both Fly and the AWS ECS SSM parameter;
-Cloudflare does not expose a deployed Worker secret for Terraform to copy.
+access for `ghostcache.app`. `EDGE_SHARED_SECRET` is stored as a Worker secret
+and must match the API value configured on Fly and in AWS SSM.
 
-Deploy `ghostcache-frontend-static` before this Worker because Cloudflare must
-resolve the service binding during deployment. The AWS Terraform runtime must
-be active before testing `aws-dev.ghostcache.app`; it owns the origin DNS alias,
-ALB, and API service.
-
-## Local Validation
+## Development
 
 ```bash
-cd cloudflare-worker
-npm install
+npm ci
 npm test
 npm run dev
 ```
 
-See [cloudflare-worker/README.md](cloudflare-worker/README.md) for route policy,
-cache behavior, and implementation details.
+Deploy manually with `npm run deploy`. Stream production logs with
+`npm run tail`.
+
+The test suite covers origin selection, SPA navigation, compatibility rewrites,
+credential stripping, WebSocket forwarding, cache boundaries, and host-safe AWS
+resolution.
