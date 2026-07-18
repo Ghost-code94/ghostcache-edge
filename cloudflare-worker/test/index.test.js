@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import worker, { classifyRoute } from "../src/index.js";
+import worker, { classifyRoute, resolveOriginTarget } from "../src/index.js";
 
 const API_URL = "https://api.example.test";
-const FRONTEND_URL = "https://frontend.example.test";
+const AWS_ORIGIN_HOST = "aws-origin-dev.ghostcache.app";
 
 function request(path, options = {}) {
+  return requestForHost("ghostcache.app", path, options);
+}
+
+function requestForHost(host, path, options = {}) {
   const headers = new Headers(options.headers);
   headers.set("x-request-id", options.requestId || "test-request-id");
-  return new Request(`https://ghostcache.app${path}`, {
+  if (!headers.has("cf-connecting-ip")) headers.set("cf-connecting-ip", "198.51.100.10");
+  return new Request(`https://${host}${path}`, {
     ...options,
     headers,
   });
@@ -41,7 +46,6 @@ test("frontend service binding is preferred and SPA navigations request index.ht
     },
   }), {
     API_URL,
-    FRONTEND_URL,
     FRONTEND_SERVICE: frontend,
   }, {});
 
@@ -60,44 +64,19 @@ test("frontend service binding is preferred and SPA navigations request index.ht
   assert.equal(upstream.headers.get("x-forwarded-proto"), "https");
 });
 
-test("FRONTEND_URL remains the fallback when no service binding is configured", async (t) => {
-  const originalFetch = globalThis.fetch;
-  let upstreamRequest;
-  globalThis.fetch = async (candidate) => {
-    upstreamRequest = candidate;
-    return new Response("fallback shell", { status: 200 });
-  };
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-
-  const response = await worker.fetch(request("/", {
+test("frontend requests require the private service binding", async () => {
+  await assert.rejects(worker.fetch(request("/", {
     headers: { accept: "text/html" },
   }), {
     API_URL,
-    FRONTEND_URL,
-  }, {});
-
-  assert.equal(response.status, 200);
-  assert.equal(new URL(upstreamRequest.url).origin, FRONTEND_URL);
-  assert.equal(new URL(upstreamRequest.url).pathname, "/index.html");
+  }, {}), /Missing required service binding: FRONTEND_SERVICE/);
 });
 
-test("read-only frontend requests fall back to FRONTEND_URL when the binding throws", async (t) => {
-  const originalFetch = globalThis.fetch;
-  let fallbackRequest;
-  globalThis.fetch = async (candidate) => {
-    fallbackRequest = candidate;
-    return new Response("fallback shell", { status: 200 });
-  };
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-
+test("frontend service errors propagate without crossing the origin boundary", async () => {
   const frontend = serviceBinding(() => {
     throw new Error("binding unavailable");
   });
-  const response = await worker.fetch(request("/settings?tab=security", {
+  await assert.rejects(worker.fetch(request("/settings?tab=security", {
     headers: {
       accept: "text/html",
       authorization: "Bearer should-not-leak",
@@ -105,16 +84,8 @@ test("read-only frontend requests fall back to FRONTEND_URL when the binding thr
     },
   }), {
     API_URL,
-    FRONTEND_URL,
     FRONTEND_SERVICE: frontend,
-  }, {});
-
-  assert.equal(response.status, 200);
-  assert.equal(new URL(fallbackRequest.url).origin, FRONTEND_URL);
-  assert.equal(new URL(fallbackRequest.url).pathname, "/index.html");
-  assert.equal(new URL(fallbackRequest.url).search, "?tab=security");
-  assert.equal(fallbackRequest.headers.get("authorization"), null);
-  assert.equal(fallbackRequest.headers.get("cookie"), null);
+  }, {}), /binding unavailable/);
 });
 
 test("missing immutable assets stay 404, do not fail over, and are changed to no-store", async (t) => {
@@ -143,7 +114,6 @@ test("missing immutable assets stay 404, do not fail over, and are changed to no
     },
   }), {
     API_URL,
-    FRONTEND_URL,
     FRONTEND_SERVICE: frontend,
   }, {});
 
@@ -272,4 +242,138 @@ test("non-navigation compatibility requests still use the API origin", async (t)
   assert.equal(new URL(upstreamRequest.url).pathname, "/api/user/42");
   assert.equal(upstreamRequest.headers.get("cookie"), "auth_session_cookie=session-value");
   assert.equal(frontend.requests.length, 0);
+});
+
+test("AWS API requests preserve the public host and resolve through the AWS origin alias", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let upstreamRequest;
+  let upstreamInit;
+  globalThis.fetch = async (candidate, init) => {
+    upstreamRequest = candidate;
+    upstreamInit = init;
+    return new Response(JSON.stringify({ ok: true }), {
+      headers: { "content-type": "application/json" },
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const response = await worker.fetch(requestForHost("aws-dev.ghostcache.app", "/api/user-info", {
+    headers: {
+      accept: "application/json",
+      cookie: "auth_session_cookie=aws-session",
+      "x-forwarded-host": "attacker.example",
+      "x-forwarded-for": "203.0.113.99",
+      "x-ghostcache-client-ip": "203.0.113.100",
+    },
+  }), {
+    API_URL,
+    AWS_ORIGIN_HOST,
+  }, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(new URL(upstreamRequest.url).origin, "https://aws-dev.ghostcache.app");
+  assert.equal(upstreamRequest.headers.get("cookie"), "auth_session_cookie=aws-session");
+  assert.equal(upstreamRequest.headers.get("x-forwarded-host"), "aws-dev.ghostcache.app");
+  assert.equal(upstreamRequest.headers.get("x-ghostcache-edge-host"), "aws-dev.ghostcache.app");
+  assert.equal(upstreamRequest.headers.get("cf-connecting-ip"), null);
+  assert.equal(upstreamRequest.headers.get("x-forwarded-for"), "198.51.100.10");
+  assert.equal(upstreamRequest.headers.get("x-real-ip"), "198.51.100.10");
+  assert.equal(upstreamRequest.headers.get("x-ghostcache-client-ip"), null);
+  assert.equal(upstreamInit.cf.resolveOverride, AWS_ORIGIN_HOST);
+  assert.equal(upstreamInit.cf.cacheTtl, 0);
+});
+
+test("origin selection ignores spoofable forwarding headers", () => {
+  const target = resolveOriginTarget(
+    { API_URL, AWS_ORIGIN_HOST },
+    "api",
+    new URL("https://ghostcache.app/api/user-info"),
+  );
+
+  assert.equal(target.baseUrl, API_URL);
+  assert.equal(target.resolveOverride, "");
+});
+
+test("AWS API and WebSocket routes share the same origin override target", () => {
+  const target = resolveOriginTarget(
+    { API_URL, AWS_ORIGIN_HOST },
+    "api",
+    new URL("https://aws-dev.ghostcache.app/ws"),
+  );
+
+  assert.equal(target.baseUrl, "https://aws-dev.ghostcache.app");
+  assert.equal(target.resolveOverride, AWS_ORIGIN_HOST);
+});
+
+test("AWS origin override rejects URL-shaped, cross-zone, and malformed host values", () => {
+  for (const invalid of [
+    "https://aws-origin-dev.ghostcache.app",
+    "aws-dev.ghostcache.app",
+    "aws-origin-dev.example.com",
+    "aws-origin-dev..ghostcache.app",
+  ]) {
+    assert.throws(() => resolveOriginTarget(
+      { API_URL, AWS_ORIGIN_HOST: invalid },
+      "api",
+      new URL("https://aws-dev.ghostcache.app/api/user-info"),
+    ), /Invalid hostname env: AWS_ORIGIN_HOST/);
+  }
+});
+
+test("AWS WebSocket proxy applies the origin override and canonical client address", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let upstreamUrl;
+  let upstreamInit;
+  globalThis.fetch = async (candidate, init) => {
+    upstreamUrl = candidate;
+    upstreamInit = init;
+    return new Response(null, { status: 200 });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  await worker.fetch(requestForHost("aws-dev.ghostcache.app", "/ws", {
+    headers: {
+      connection: "Upgrade",
+      upgrade: "websocket",
+      "sec-websocket-key": "dGVzdC13ZWJzb2NrZXQta2V5",
+      "sec-websocket-version": "13",
+    },
+  }), {
+    API_URL,
+    AWS_ORIGIN_HOST,
+  }, {});
+
+  assert.equal(new URL(upstreamUrl).origin, "https://aws-dev.ghostcache.app");
+  assert.equal(upstreamInit.cf.resolveOverride, AWS_ORIGIN_HOST);
+  assert.equal(upstreamInit.headers.get("x-real-ip"), "198.51.100.10");
+});
+
+test("AWS OAuth responses preserve distinct session and CSRF Set-Cookie headers", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    const headers = new Headers({ location: "https://aws-dev.ghostcache.app/dashboard" });
+    headers.append("set-cookie", "auth_session_cookie=session; Path=/; Secure; HttpOnly; SameSite=Lax");
+    headers.append("set-cookie", "csrf_token_aws_dev=csrf; Path=/; Secure; SameSite=Lax");
+    return new Response(null, { status: 302, headers });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const response = await worker.fetch(requestForHost(
+    "aws-dev.ghostcache.app",
+    "/api/auth/google/callback?code=test&state=test",
+  ), {
+    API_URL,
+    AWS_ORIGIN_HOST,
+  }, {});
+
+  assert.deepEqual(response.headers.getSetCookie(), [
+    "auth_session_cookie=session; Path=/; Secure; HttpOnly; SameSite=Lax",
+    "csrf_token_aws_dev=csrf; Path=/; Secure; SameSite=Lax",
+  ]);
 });

@@ -29,6 +29,8 @@ const API_COMPAT_PREFIXES = [
 ];
 
 const STATIC_PREFIXES = ["/assets/", "/static/"];
+const EDGE_ZONE = "ghostcache.app";
+const AWS_FRONTEND_HOST = "aws-dev.ghostcache.app";
 const OAUTH_CSP_BYPASS_PATHS = new Set([
   "/api/auth/google",
   "/api/auth/google/callback",
@@ -88,7 +90,7 @@ async function handleRequest(request, env, ctx) {
       env,
       requestId,
       route,
-      target: resolveOriginTarget(env, route.origin),
+      target: resolveOriginTarget(env, route.origin, url),
     });
   }
 
@@ -96,7 +98,7 @@ async function handleRequest(request, env, ctx) {
     env,
     requestId,
     route,
-    target: resolveOriginTarget(env, route.origin),
+    target: resolveOriginTarget(env, route.origin, url),
   });
 }
 
@@ -277,8 +279,26 @@ function optionalEnv(env, key) {
   return value || "";
 }
 
-function resolveOriginTarget(env, originName) {
+function requireHostnameEnv(env, key) {
+  const value = requireEnv(env, key).toLowerCase();
+  const isInEdgeZone = value === EDGE_ZONE || value.endsWith(`.${EDGE_ZONE}`);
+  if (
+    value === AWS_FRONTEND_HOST ||
+    !isInEdgeZone ||
+    !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(value) ||
+    value.includes("..")
+  ) {
+    throw new Error(`Invalid hostname env: ${key}`);
+  }
+  return value;
+}
+
+function resolveOriginTarget(env, originName, requestUrl) {
   if (originName === "api") {
+    const incomingUrl = requestUrl instanceof URL ? requestUrl : new URL(String(requestUrl));
+    if (incomingUrl.hostname.toLowerCase() === AWS_FRONTEND_HOST) {
+      return urlOriginTarget(incomingUrl.origin, requireHostnameEnv(env, "AWS_ORIGIN_HOST"));
+    }
     return urlOriginTarget(requireEnv(env, "API_URL"));
   }
 
@@ -287,45 +307,24 @@ function resolveOriginTarget(env, originName) {
   }
 
   const service = env.FRONTEND_SERVICE;
-  const fallbackUrl = optionalEnv(env, "FRONTEND_URL");
-  if (service && typeof service.fetch === "function") {
-    return {
-      kind: "service",
-      fetch: async (request) => {
-        try {
-          return await service.fetch(request);
-        } catch (error) {
-          if (!fallbackUrl || !isReadMethod(request.method)) throw error;
-          return fetch(rebaseReadRequest(request, fallbackUrl));
-        }
-      },
-    };
+  if (!service || typeof service.fetch !== "function") {
+    throw new Error("Missing required service binding: FRONTEND_SERVICE");
   }
 
-  if (fallbackUrl) return urlOriginTarget(fallbackUrl);
-
-  throw new Error("Missing frontend origin: configure FRONTEND_SERVICE or FRONTEND_URL");
+  return {
+    kind: "service",
+    fetch: (request) => service.fetch(request),
+  };
 }
 
-function urlOriginTarget(origin) {
+function urlOriginTarget(origin, resolveOverride = "") {
   const normalizedOrigin = String(origin).replace(/\/+$/, "");
   return {
     kind: "url",
     baseUrl: normalizedOrigin,
-    fetch: (request) => fetch(request),
+    resolveOverride,
+    fetch: (request, init) => fetch(request, init),
   };
-}
-
-function rebaseReadRequest(request, origin) {
-  const rebasedUrl = new URL(origin);
-  const sourceUrl = new URL(request.url);
-  rebasedUrl.pathname = sourceUrl.pathname;
-  rebasedUrl.search = sourceUrl.search;
-  return new Request(rebasedUrl.toString(), {
-    method: request.method,
-    headers: request.headers,
-    redirect: "manual",
-  });
 }
 
 function isWebSocketRequest(request) {
@@ -407,10 +406,11 @@ async function proxyRequest(request, { env, requestId, route, target }) {
     headers,
     body: canHaveBody(request.method) ? request.body : undefined,
     redirect: "manual",
-    cf: cfOptionsFor(route),
   };
 
-  const upstreamResponse = await target.fetch(new Request(upstreamUrl.toString(), init));
+  const upstreamRequest = new Request(upstreamUrl.toString(), init);
+  const cf = cfOptionsFor(route, target);
+  const upstreamResponse = await target.fetch(upstreamRequest, cf ? { cf } : undefined);
   const responseHeaders = new Headers(upstreamResponse.headers);
   responseHeaders.set("x-request-id", requestId);
   responseHeaders.set("x-ghostcache-route", route.routeLabel || route.kind);
@@ -447,23 +447,33 @@ async function proxyWebSocket(request, { env, requestId, route, target }) {
 
   const headers = buildProxyHeaders(request, requestId, route, incomingUrl, env);
 
-  return fetch(upstreamUrl.toString(), {
+  const cf = target.resolveOverride
+    ? { resolveOverride: target.resolveOverride }
+    : undefined;
+  return target.fetch(upstreamUrl.toString(), {
     method: request.method,
     headers,
     redirect: "manual",
+    ...(cf ? { cf } : {}),
   });
 }
 
 function buildProxyHeaders(request, requestId, route, incomingUrl, env) {
   const headers = new Headers(request.headers);
+  const clientIp = request.headers.get("cf-connecting-ip")?.trim() || "";
   headers.set("x-request-id", requestId);
   headers.set("x-forwarded-host", incomingUrl.host);
   headers.set("x-forwarded-proto", incomingUrl.protocol.replace(":", ""));
-  headers.set("x-forwarded-for", buildForwardedFor(request));
+  if (clientIp) {
+    headers.set("x-forwarded-for", clientIp);
+  } else {
+    headers.delete("x-forwarded-for");
+  }
   headers.delete("cf-connecting-ip");
   headers.delete("cf-ray");
   headers.delete("cf-visitor");
   headers.delete("x-real-ip");
+  headers.delete("x-ghostcache-client-ip");
 
   if (route.origin === "frontend") {
     headers.delete("authorization");
@@ -481,6 +491,7 @@ function buildProxyHeaders(request, requestId, route, incomingUrl, env) {
   if (route.origin === "api") {
     const edgeHost = incomingUrl.hostname.toLowerCase();
     headers.set("x-ghostcache-edge-host", edgeHost);
+    if (clientIp) headers.set("x-real-ip", clientIp);
 
     const edgeSecret = optionalEnv(env, "EDGE_SHARED_SECRET");
     if (edgeSecret) {
@@ -519,21 +530,16 @@ function setNoStore(headers, isPrivate) {
   headers.set("expires", "0");
 }
 
-function buildForwardedFor(request) {
-  const prior = request.headers.get("x-forwarded-for");
-  const clientIp = request.headers.get("cf-connecting-ip");
-  if (prior && clientIp) return `${prior}, ${clientIp}`;
-  return prior || clientIp || "";
-}
-
-function cfOptionsFor(route) {
+function cfOptionsFor(route, target) {
+  const options = {};
   if (route.disableCfCache) {
-    return {
-      cacheTtl: 0,
-      cacheEverything: false,
-    };
+    options.cacheTtl = 0;
+    options.cacheEverything = false;
   }
-  return undefined;
+  if (target?.resolveOverride) {
+    options.resolveOverride = target.resolveOverride;
+  }
+  return Object.keys(options).length > 0 ? options : undefined;
 }
 
 function canHaveBody(method) {

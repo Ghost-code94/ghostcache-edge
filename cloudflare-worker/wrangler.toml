@@ -6,7 +6,8 @@ workers_dev = true
 routes = [
   { pattern = "edge-staging.ghostcache.app/*", zone_name = "ghostcache.app" },
   { pattern = "ghostcache.app/*", zone_name = "ghostcache.app" },
-  { pattern = "www.ghostcache.app/*", zone_name = "ghostcache.app" }
+  { pattern = "www.ghostcache.app/*", zone_name = "ghostcache.app" },
+  { pattern = "aws-dev.ghostcache.app/*", zone_name = "ghostcache.app" }
 ]
 
 [[services]]
@@ -15,5 +16,4 @@ service = "ghostcache-frontend-static"
 
 [vars]
 API_URL = "https://dev.ghostcache.app"
-# Used when FRONTEND_SERVICE is not bound, including local and rollback deployments.
-FRONTEND_URL = "https://ghostcache-frontend.fly.dev"
+AWS_ORIGIN_HOST = "aws-origin-dev.ghostcache.app"

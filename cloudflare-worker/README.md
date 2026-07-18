@@ -15,12 +15,23 @@ migration updates the same Worker instead of creating a replacement:
 - production routes:
   - `ghostcache.app/*`
   - `www.ghostcache.app/*`
+  - `aws-dev.ghostcache.app/*`
 
 The staging route remains available even after production hostnames are attached,
 so you can keep validating behavior on `edge-staging.ghostcache.app`.
 
-API requests are forwarded to `https://dev.ghostcache.app`. Frontend requests
-use the private `ghostcache-frontend-static` Worker through a service binding.
+Frontend requests use the private `ghostcache-frontend-static` Worker through
+a required service binding. API and WebSocket requests from `ghostcache.app`
+and `www.ghostcache.app` are forwarded to `https://dev.ghostcache.app`.
+Requests from `aws-dev.ghostcache.app` retain that public URL and Host but use
+`aws-origin-dev.ghostcache.app` as a Cloudflare DNS resolve override to reach
+the Terraform-managed AWS ALB without recursively invoking this Worker.
+
+For API requests, the Worker replaces client-supplied forwarding values with
+Cloudflare's connection address and seeds the same-zone subrequest's
+`X-Real-IP`. Cloudflare derives the origin's `CF-Connecting-IP` from that value;
+both embedded gateway rate limiting and application audit/rate-limit code trust
+the Cloudflare-owned header.
 
 ### GitHub Actions Secrets
 
@@ -40,6 +51,11 @@ The Cloudflare API token must be able to:
 and forwarded to `ghostcache-api` as `X-Ghostcache-Edge-Auth`. The Worker also
 forwards `X-Ghostcache-Edge-Host`, which the API can validate against an allowed
 host list such as `ghostcache.app`.
+
+The same `EDGE_SHARED_SECRET` value must be provisioned for the Fly API and the
+AWS ECS API SSM parameter. The Worker secret is not stored in Wrangler, the
+infra repo does not own that Worker binding, and Cloudflare does not allow the
+deployed value to be read back for synchronization.
 
 ### Local Usage
 
@@ -82,8 +98,8 @@ The Worker covers:
 
 ## Frontend Origin Binding
 
-Frontend requests prefer the optional `FRONTEND_SERVICE` Cloudflare service
-binding. The checked-in Wrangler configuration binds it to the Worker service
+Frontend requests require the `FRONTEND_SERVICE` Cloudflare service binding.
+The checked-in Wrangler configuration binds it to the Worker service
 named `ghostcache-frontend-static`:
 
 ```toml
@@ -92,17 +108,22 @@ binding = "FRONTEND_SERVICE"
 service = "ghostcache-frontend-static"
 ```
 
-`FRONTEND_URL` remains configured as a non-destructive Fly fallback. The Worker
-uses it whenever the binding is absent, such as local tests, rollback
-environments, or a Wrangler configuration that intentionally omits the binding.
-Read-only frontend requests also fall back when the binding throws; HTTP error
-responses are returned as-is and do not trigger a second origin request. Deploy
-`ghostcache-frontend-static` before deploying this configuration because
-Cloudflare must resolve a configured service binding at deploy time.
+There is no public frontend fallback. Binding failures propagate instead of
+sending cookies or navigation traffic to an unexpected origin. Deploy
+`ghostcache-frontend-static` before this configuration because Cloudflare must
+resolve a configured service binding at deploy time.
 
 The static service receives frontend requests only. The edge Worker removes
 `Cookie`, `Authorization`, and inbound GhostCache edge-proof headers before that
-request crosses the binding or reaches the fallback frontend origin.
+request crosses the binding.
+
+## AWS Origin Override
+
+`AWS_ORIGIN_HOST` is a hostname, not a URL. It must be in the same Cloudflare
+zone as `aws-dev.ghostcache.app` and point to the AWS ALB. Terraform creates the
+record only when the AWS runtime is enabled. Origin selection is based on the
+incoming URL hostname; forwarding headers supplied by a client cannot select
+the AWS backend.
 
 ## SPA And Compatibility Routing
 
@@ -184,7 +205,7 @@ The migration is intentionally conservative:
 - media caching is disabled first instead of guessed
 - compatibility aliases are explicit
 - static asset caching is preserved where low-risk
-- frontend binding cutover retains the existing Fly origin fallback
+- frontend delivery has a single private service-binding origin
 - SPA navigation rewrites no longer depend on the frontend origin server
 
 That is the right direction for a first cutover candidate. Performance tuning and
@@ -198,9 +219,9 @@ The routing and origin-boundary tests use Node's built-in test runner:
 npm test
 ```
 
-They cover service-binding preference, Fly fallback, SPA navigation rewrites,
-API compatibility collisions, missing-asset behavior, response caching, and
-credential stripping across frontend route classes. The Cloudflare deployment
+They cover the required service binding, SPA navigation rewrites, API
+compatibility collisions, missing-asset behavior, response caching, credential
+stripping, and host-safe AWS origin selection. The Cloudflare deployment
 workflow runs this suite before syncing secrets or deploying the Worker.
 
 ## Files
