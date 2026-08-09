@@ -10,11 +10,13 @@ media, OAuth, payment, and WebSocket traffic to the selected API runtime.
 | --- | --- | --- |
 | `ghostcache.app` | `FRONTEND_SERVICE` | `https://dev.ghostcache.app` |
 | `www.ghostcache.app` | `FRONTEND_SERVICE` | `https://dev.ghostcache.app` |
-| `aws-dev.ghostcache.app` | `FRONTEND_SERVICE` | AWS ALB through `aws-origin-dev.ghostcache.app` |
+| `aws-dev.ghostcache.app` | `FRONTEND_SERVICE` | Read allowlist: West; writes, stateful reads, and WebSockets: East |
 
-The Worker keeps the browser-visible host unchanged. For the AWS preview it
-uses Cloudflare `resolveOverride` to resolve the Terraform-managed origin alias
-without recursively invoking the public Worker route.
+The Worker keeps the browser-visible host unchanged. For AWS it uses Cloudflare
+`resolveOverride` with the Terraform-managed East and West origin aliases,
+without recursively invoking the public Worker route. Only explicitly audited
+GET/HEAD paths may use the read-only West runtime. Unknown reads fail closed to
+East, and a failed or replication-lagged West read retries once against East.
 
 ## Responsibilities
 
@@ -49,7 +51,8 @@ alias, ALB, and API service.
 Runtime variables in [wrangler.toml](wrangler.toml):
 
 - `API_URL`: Fly API origin.
-- `AWS_ORIGIN_HOST`: same-zone AWS origin alias used by `resolveOverride`.
+- `AWS_EAST_ORIGIN_HOST`: same-zone East AWS origin alias used by `resolveOverride`.
+- `AWS_WEST_ORIGIN_HOST`: same-zone read-only West AWS origin alias.
 
 Required GitHub Actions secrets:
 

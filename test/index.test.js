@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import worker, { classifyRoute, resolveOriginTarget } from "../src/index.js";
+import worker, { classifyRoute, resolveOriginTarget, selectAwsOriginRole } from "../src/index.js";
 
 const API_URL = "https://api.example.test";
-const AWS_ORIGIN_HOST = "aws-origin-dev.ghostcache.app";
+const AWS_EAST_ORIGIN_HOST = "aws-origin-dev.ghostcache.app";
+const AWS_WEST_ORIGIN_HOST = "aws-origin-us-west-1-dev.ghostcache.app";
 
 function request(path, options = {}) {
   return requestForHost("ghostcache.app", path, options);
@@ -244,7 +245,7 @@ test("non-navigation compatibility requests still use the API origin", async (t)
   assert.equal(frontend.requests.length, 0);
 });
 
-test("AWS API requests preserve the public host and resolve through the AWS origin alias", async (t) => {
+test("AWS read requests preserve the public host and resolve through the West origin alias", async (t) => {
   const originalFetch = globalThis.fetch;
   let upstreamRequest;
   let upstreamInit;
@@ -269,7 +270,8 @@ test("AWS API requests preserve the public host and resolve through the AWS orig
     },
   }), {
     API_URL,
-    AWS_ORIGIN_HOST,
+    AWS_EAST_ORIGIN_HOST,
+    AWS_WEST_ORIGIN_HOST,
   }, {});
 
   assert.equal(response.status, 200);
@@ -281,13 +283,15 @@ test("AWS API requests preserve the public host and resolve through the AWS orig
   assert.equal(upstreamRequest.headers.get("x-forwarded-for"), "198.51.100.10");
   assert.equal(upstreamRequest.headers.get("x-real-ip"), "198.51.100.10");
   assert.equal(upstreamRequest.headers.get("x-ghostcache-client-ip"), null);
-  assert.equal(upstreamInit.cf.resolveOverride, AWS_ORIGIN_HOST);
+  assert.equal(upstreamInit.cf.resolveOverride, AWS_WEST_ORIGIN_HOST);
   assert.equal(upstreamInit.cf.cacheTtl, 0);
+  assert.equal(response.headers.get("x-ghostcache-origin-role"), "west-read");
+  assert.equal(response.headers.get("x-ghostcache-origin-region"), "us-west-1");
 });
 
 test("origin selection ignores spoofable forwarding headers", () => {
   const target = resolveOriginTarget(
-    { API_URL, AWS_ORIGIN_HOST },
+    { API_URL, AWS_EAST_ORIGIN_HOST },
     "api",
     new URL("https://ghostcache.app/api/user-info"),
   );
@@ -296,15 +300,16 @@ test("origin selection ignores spoofable forwarding headers", () => {
   assert.equal(target.resolveOverride, "");
 });
 
-test("AWS API and WebSocket routes share the same origin override target", () => {
+test("AWS WebSocket target remains pinned to East", () => {
   const target = resolveOriginTarget(
-    { API_URL, AWS_ORIGIN_HOST },
+    { API_URL, AWS_EAST_ORIGIN_HOST },
     "api",
     new URL("https://aws-dev.ghostcache.app/ws"),
   );
 
   assert.equal(target.baseUrl, "https://aws-dev.ghostcache.app");
-  assert.equal(target.resolveOverride, AWS_ORIGIN_HOST);
+  assert.equal(target.resolveOverride, AWS_EAST_ORIGIN_HOST);
+  assert.equal(target.originRole, "east");
 });
 
 test("AWS origin override rejects URL-shaped, cross-zone, and malformed host values", () => {
@@ -315,11 +320,96 @@ test("AWS origin override rejects URL-shaped, cross-zone, and malformed host val
     "aws-origin-dev..ghostcache.app",
   ]) {
     assert.throws(() => resolveOriginTarget(
-      { API_URL, AWS_ORIGIN_HOST: invalid },
+      { API_URL, AWS_EAST_ORIGIN_HOST: invalid },
       "api",
       new URL("https://aws-dev.ghostcache.app/api/user-info"),
-    ), /Invalid hostname env: AWS_ORIGIN_HOST/);
+    ), /Invalid hostname env: AWS_EAST_ORIGIN_HOST/);
   }
+});
+
+test("AWS read routing is allowlisted and fails closed to East", () => {
+  const safeRead = requestForHost("aws-dev.ghostcache.app", "/api/stories");
+  const statefulRead = requestForHost("aws-dev.ghostcache.app", "/api/auth/google/callback?code=test");
+  const unknownRead = requestForHost("aws-dev.ghostcache.app", "/api/future-operation");
+  const mutation = requestForHost("aws-dev.ghostcache.app", "/api/stories", { method: "POST" });
+
+  assert.equal(
+    selectAwsOriginRole(safeRead, classifyRoute(safeRead, new URL(safeRead.url)), new URL(safeRead.url)),
+    "west",
+  );
+  for (const candidate of [statefulRead, unknownRead, mutation]) {
+    assert.equal(
+      selectAwsOriginRole(candidate, classifyRoute(candidate, new URL(candidate.url)), new URL(candidate.url)),
+      "east",
+    );
+  }
+});
+
+test("AWS writes are pinned to East", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let upstreamInit;
+  globalThis.fetch = async (_candidate, init) => {
+    upstreamInit = init;
+    return new Response(null, { status: 202 });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const response = await worker.fetch(requestForHost("aws-dev.ghostcache.app", "/api/stories", {
+    method: "POST",
+  }), {
+    API_URL,
+    AWS_EAST_ORIGIN_HOST,
+    AWS_WEST_ORIGIN_HOST,
+  }, {});
+
+  assert.equal(response.status, 202);
+  assert.equal(upstreamInit.cf.resolveOverride, AWS_EAST_ORIGIN_HOST);
+  assert.equal(response.headers.get("x-ghostcache-origin-role"), "east");
+});
+
+test("failed, unauthorized, or replication-lagged West reads retry once against East", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  for (const westStatus of [401, 404, 503]) {
+    const overrides = [];
+    globalThis.fetch = async (_candidate, init) => {
+      overrides.push(init.cf.resolveOverride);
+      if (overrides.length === 1) return new Response("west unavailable", { status: westStatus });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const response = await worker.fetch(requestForHost("aws-dev.ghostcache.app", "/api/feed"), {
+      API_URL,
+      AWS_EAST_ORIGIN_HOST,
+      AWS_WEST_ORIGIN_HOST,
+    }, {});
+
+    assert.deepEqual(overrides, [AWS_WEST_ORIGIN_HOST, AWS_EAST_ORIGIN_HOST]);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-ghostcache-origin-role"), "east-fallback");
+    assert.equal(response.headers.get("x-ghostcache-origin-region"), "us-east-1");
+  }
+});
+
+test("West origin override is validated independently", () => {
+  assert.throws(() => resolveOriginTarget(
+    {
+      API_URL,
+      AWS_EAST_ORIGIN_HOST,
+      AWS_WEST_ORIGIN_HOST: "aws-origin-us-west-1.example.com",
+    },
+    "api",
+    new URL("https://aws-dev.ghostcache.app/api/feed"),
+    { awsOriginRole: "west" },
+  ), /Invalid hostname env: AWS_WEST_ORIGIN_HOST/);
 });
 
 test("AWS WebSocket proxy applies the origin override and canonical client address", async (t) => {
@@ -344,11 +434,11 @@ test("AWS WebSocket proxy applies the origin override and canonical client addre
     },
   }), {
     API_URL,
-    AWS_ORIGIN_HOST,
+    AWS_EAST_ORIGIN_HOST,
   }, {});
 
   assert.equal(new URL(upstreamUrl).origin, "https://aws-dev.ghostcache.app");
-  assert.equal(upstreamInit.cf.resolveOverride, AWS_ORIGIN_HOST);
+  assert.equal(upstreamInit.cf.resolveOverride, AWS_EAST_ORIGIN_HOST);
   assert.equal(upstreamInit.headers.get("x-real-ip"), "198.51.100.10");
 });
 
@@ -369,7 +459,7 @@ test("AWS OAuth responses preserve distinct session and CSRF Set-Cookie headers"
     "/api/auth/google/callback?code=test&state=test",
   ), {
     API_URL,
-    AWS_ORIGIN_HOST,
+    AWS_EAST_ORIGIN_HOST,
   }, {});
 
   assert.deepEqual(response.headers.getSetCookie(), [

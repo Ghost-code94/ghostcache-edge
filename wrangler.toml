@@ -16,4 +16,5 @@ service = "ghostcache-frontend-static"
 
 [vars]
 API_URL = "https://dev.ghostcache.app"
-AWS_ORIGIN_HOST = "aws-origin-dev.ghostcache.app"
+AWS_EAST_ORIGIN_HOST = "aws-origin-dev.ghostcache.app"
+AWS_WEST_ORIGIN_HOST = "aws-origin-us-west-1-dev.ghostcache.app"

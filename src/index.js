@@ -31,6 +31,38 @@ const API_COMPAT_PREFIXES = [
 const STATIC_PREFIXES = ["/assets/", "/static/"];
 const EDGE_ZONE = "ghostcache.app";
 const AWS_FRONTEND_HOST = "aws-dev.ghostcache.app";
+const AWS_WEST_READ_EXACT_PATHS = new Set([
+  "/health",
+  "/health/ready",
+  "/api/activities",
+  "/api/connections/accepted",
+  "/api/connections/pending",
+  "/api/e2ee/backup",
+  "/api/feed",
+  "/api/live-feed",
+  "/api/notifications",
+  "/api/public-config",
+  "/api/recent-connections",
+  "/api/search-users",
+  "/api/stories",
+  "/api/user-activity",
+  "/api/user-info",
+]);
+const AWS_WEST_READ_PREFIXES = [
+  "/api/accounts/",
+  "/api/agent/aac/runs/",
+  "/api/e2ee/backup/",
+  "/api/feed/",
+  "/api/keys/",
+  "/api/maps/view/",
+  "/api/media/jobs/",
+  "/api/messages/",
+  "/api/shared-feed/",
+  "/api/stories/",
+  "/api/subscription-cancellations/",
+  "/api/users/",
+  "/media/",
+];
 const OAUTH_CSP_BYPASS_PATHS = new Set([
   "/api/auth/google",
   "/api/auth/google/callback",
@@ -90,7 +122,9 @@ async function handleRequest(request, env, ctx) {
       env,
       requestId,
       route,
-      target: resolveOriginTarget(env, route.origin, url),
+      target: resolveOriginTarget(env, route.origin, url, {
+        awsOriginRole: selectAwsOriginRole(request, route, url),
+      }),
     });
   }
 
@@ -98,7 +132,9 @@ async function handleRequest(request, env, ctx) {
     env,
     requestId,
     route,
-    target: resolveOriginTarget(env, route.origin, url),
+    target: resolveOriginTarget(env, route.origin, url, {
+      awsOriginRole: selectAwsOriginRole(request, route, url),
+    }),
   });
 }
 
@@ -293,11 +329,28 @@ function requireHostnameEnv(env, key) {
   return value;
 }
 
-function resolveOriginTarget(env, originName, requestUrl) {
+function resolveOriginTarget(env, originName, requestUrl, options = {}) {
   if (originName === "api") {
     const incomingUrl = requestUrl instanceof URL ? requestUrl : new URL(String(requestUrl));
     if (incomingUrl.hostname.toLowerCase() === AWS_FRONTEND_HOST) {
-      return urlOriginTarget(incomingUrl.origin, requireHostnameEnv(env, "AWS_ORIGIN_HOST"));
+      const eastOriginHost = requireAwsEastOriginHost(env);
+      if (options.awsOriginRole === "west") {
+        return {
+          ...urlOriginTarget(incomingUrl.origin, requireHostnameEnv(env, "AWS_WEST_ORIGIN_HOST")),
+          originRole: "west-read",
+          originRegion: "us-west-1",
+          fallback: {
+            ...urlOriginTarget(incomingUrl.origin, eastOriginHost),
+            originRole: "east-fallback",
+            originRegion: "us-east-1",
+          },
+        };
+      }
+      return {
+        ...urlOriginTarget(incomingUrl.origin, eastOriginHost),
+        originRole: "east",
+        originRegion: "us-east-1",
+      };
     }
     return urlOriginTarget(requireEnv(env, "API_URL"));
   }
@@ -315,6 +368,30 @@ function resolveOriginTarget(env, originName, requestUrl) {
     kind: "service",
     fetch: (request) => service.fetch(request),
   };
+}
+
+function requireAwsEastOriginHost(env) {
+  if (optionalEnv(env, "AWS_EAST_ORIGIN_HOST")) {
+    return requireHostnameEnv(env, "AWS_EAST_ORIGIN_HOST");
+  }
+  return requireHostnameEnv(env, "AWS_ORIGIN_HOST");
+}
+
+function selectAwsOriginRole(request, route, requestUrl) {
+  const incomingUrl = requestUrl instanceof URL ? requestUrl : new URL(String(requestUrl));
+  if (
+    incomingUrl.hostname.toLowerCase() !== AWS_FRONTEND_HOST ||
+    route.origin !== "api" ||
+    route.kind === "websocket" ||
+    !isReadMethod(request.method)
+  ) {
+    return "east";
+  }
+
+  const effectivePath = route.rewritePath || incomingUrl.pathname;
+  if (AWS_WEST_READ_EXACT_PATHS.has(effectivePath)) return "west";
+  if (AWS_WEST_READ_PREFIXES.some((prefix) => effectivePath.startsWith(prefix))) return "west";
+  return "east";
 }
 
 function urlOriginTarget(origin, resolveOverride = "") {
@@ -393,27 +470,46 @@ function hasDeclaredBodyTooLarge(request, maxBodyBytes) {
 
 async function proxyRequest(request, { env, requestId, route, target }) {
   const incomingUrl = new URL(request.url);
-  const upstreamUrl = new URL(target.kind === "service" ? incomingUrl.origin : target.baseUrl);
-  upstreamUrl.pathname = route.preservePath
-    ? incomingUrl.pathname
-    : route.rewritePath || incomingUrl.pathname;
-  upstreamUrl.search = incomingUrl.search;
-
   const headers = buildProxyHeaders(request, requestId, route, incomingUrl, env);
+  const fetchTarget = async (selectedTarget) => {
+    const upstreamUrl = new URL(selectedTarget.kind === "service" ? incomingUrl.origin : selectedTarget.baseUrl);
+    upstreamUrl.pathname = route.preservePath
+      ? incomingUrl.pathname
+      : route.rewritePath || incomingUrl.pathname;
+    upstreamUrl.search = incomingUrl.search;
 
-  const init = {
-    method: request.method,
-    headers,
-    body: canHaveBody(request.method) ? request.body : undefined,
-    redirect: "manual",
+    const upstreamRequest = new Request(upstreamUrl.toString(), {
+      method: request.method,
+      headers,
+      body: canHaveBody(request.method) ? request.body : undefined,
+      redirect: "manual",
+    });
+    const cf = cfOptionsFor(route, selectedTarget);
+    return selectedTarget.fetch(upstreamRequest, cf ? { cf } : undefined);
   };
 
-  const upstreamRequest = new Request(upstreamUrl.toString(), init);
-  const cf = cfOptionsFor(route, target);
-  const upstreamResponse = await target.fetch(upstreamRequest, cf ? { cf } : undefined);
+  let selectedTarget = target;
+  let upstreamResponse;
+  try {
+    upstreamResponse = await fetchTarget(selectedTarget);
+  } catch (error) {
+    if (!target.fallback) throw error;
+    selectedTarget = target.fallback;
+    upstreamResponse = await fetchTarget(selectedTarget);
+  }
+
+  if (target.fallback && selectedTarget === target && shouldFailReadBackToEast(upstreamResponse.status)) {
+    selectedTarget = target.fallback;
+    upstreamResponse = await fetchTarget(selectedTarget);
+  }
+
   const responseHeaders = new Headers(upstreamResponse.headers);
   responseHeaders.set("x-request-id", requestId);
   responseHeaders.set("x-ghostcache-route", route.routeLabel || route.kind);
+  if (selectedTarget.originRole) {
+    responseHeaders.set("x-ghostcache-origin-role", selectedTarget.originRole);
+    responseHeaders.set("x-ghostcache-origin-region", selectedTarget.originRegion);
+  }
 
   applyResponseCachePolicy(responseHeaders, route, upstreamResponse.status);
 
@@ -435,6 +531,10 @@ async function proxyRequest(request, { env, requestId, route, target }) {
     statusText: upstreamResponse.statusText,
     headers: responseHeaders,
   });
+}
+
+function shouldFailReadBackToEast(status) {
+  return status === 401 || status === 404 || status === 421 || status >= 500;
 }
 
 async function proxyWebSocket(request, { env, requestId, route, target }) {
@@ -562,4 +662,5 @@ export {
   classifyRoute,
   isNavigationRequest,
   resolveOriginTarget,
+  selectAwsOriginRole,
 };
