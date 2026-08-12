@@ -109,6 +109,18 @@ async function handleRequest(request, env, ctx) {
     });
   }
 
+  if (route.kind === "source-map-not-found") {
+    return new Response(null, {
+      status: 404,
+      headers: {
+        "cache-control": "no-store, max-age=0",
+        "x-content-type-options": "nosniff",
+        "x-ghostcache-route": route.routeLabel,
+        "x-request-id": requestId,
+      },
+    });
+  }
+
   if (route.redirectTo) {
     return Response.redirect(route.redirectTo(url), route.statusCode || 308);
   }
@@ -146,6 +158,13 @@ function classifyRoute(request, url) {
 
   if (pathname === "/healthz") {
     return { kind: "health" };
+  }
+
+  if (isSourceMapPath(pathname)) {
+    return {
+      kind: "source-map-not-found",
+      routeLabel: "source-map-not-found",
+    };
   }
 
   if (pathname === "/api") {
@@ -302,6 +321,25 @@ function frontendResourceRoute(label) {
     disableCfCache: true,
     routeLabel: label,
   };
+}
+
+function isSourceMapPath(pathname) {
+  let candidate = String(pathname || "");
+
+  // Decode a bounded number of times so encoded suffixes cannot bypass the
+  // edge policy while malformed paths still fail safely through normal routing.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (/\.map\/?$/i.test(candidate)) return true;
+    try {
+      const decoded = decodeURIComponent(candidate);
+      if (decoded === candidate) return false;
+      candidate = decoded;
+    } catch {
+      return false;
+    }
+  }
+
+  return /\.map\/?$/i.test(candidate);
 }
 
 function requireEnv(env, key) {

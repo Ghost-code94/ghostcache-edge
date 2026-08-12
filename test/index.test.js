@@ -138,6 +138,32 @@ test("successful versioned assets retain immutable caching", async () => {
   assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
 });
 
+test("source map paths return 404 without reaching the frontend service", async () => {
+  const frontend = serviceBinding(() => {
+    throw new Error("source map requests must not reach the frontend binding");
+  });
+  const paths = [
+    "/assets/app-123.js.map",
+    "/assets/styles.css.MAP?cache=1",
+    "/assets/app.js%2Emap",
+    "/assets/app.js%252Emap",
+  ];
+
+  for (const path of paths) {
+    const response = await worker.fetch(request(path), {
+      API_URL,
+      FRONTEND_SERVICE: frontend,
+    }, {});
+
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("cache-control"), "no-store, max-age=0");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("x-ghostcache-route"), "source-map-not-found");
+  }
+
+  assert.equal(frontend.requests.length, 0);
+});
+
 test("navigation signals resolve API compatibility path collisions", () => {
   const navigation = request("/password-reset/token", {
     headers: {
