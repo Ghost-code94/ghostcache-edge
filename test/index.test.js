@@ -208,6 +208,105 @@ test("file-like navigations keep their path so missing assets do not become the 
   assert.equal(route.rewritePath, undefined);
 });
 
+test("robots and sitemap use the explicit frontend discovery route", () => {
+  for (const [path, routeLabel] of [
+    ["/robots.txt", "robots"],
+    ["/sitemap.xml", "sitemap"],
+  ]) {
+    const navigation = request(path, {
+      headers: {
+        accept: "text/html",
+        "sec-fetch-mode": "navigate",
+      },
+    });
+
+    const route = classifyRoute(navigation, new URL(navigation.url));
+
+    assert.equal(route.kind, "frontend-discovery");
+    assert.equal(route.origin, "frontend");
+    assert.equal(route.preservePath, true);
+    assert.equal(route.rewritePath, undefined);
+    assert.equal(route.noStore, undefined);
+    assert.equal(route.disableCfCache, undefined);
+    assert.equal(route.cacheControl, "public, max-age=3600");
+    assert.equal(route.routeLabel, routeLabel);
+  }
+});
+
+test("robots and sitemap preserve successful frontend responses and public caching", async () => {
+  const documents = new Map([
+    ["/robots.txt", {
+      body: "User-agent: *\nDisallow:\n",
+      contentType: "text/plain; charset=utf-8",
+      routeLabel: "robots",
+    }],
+    ["/sitemap.xml", {
+      body: "<?xml version=\"1.0\"?><urlset></urlset>",
+      contentType: "application/xml; charset=utf-8",
+      routeLabel: "sitemap",
+    }],
+  ]);
+  const frontend = serviceBinding((upstreamRequest) => {
+    const document = documents.get(new URL(upstreamRequest.url).pathname);
+    assert.ok(document);
+    return new Response(document.body, {
+      status: 200,
+      headers: {
+        "content-type": document.contentType,
+        "cache-control": "no-store",
+      },
+    });
+  });
+
+  for (const [path, document] of documents) {
+    const response = await worker.fetch(request(`${path}?version=1`, {
+      headers: {
+        accept: document.contentType,
+        authorization: "Bearer should-not-leak",
+        cookie: "session=should-not-leak",
+      },
+    }), {
+      API_URL,
+      FRONTEND_SERVICE: frontend,
+    }, {});
+
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), document.body);
+    assert.equal(response.headers.get("content-type"), document.contentType);
+    assert.equal(response.headers.get("cache-control"), "public, max-age=3600");
+    assert.equal(response.headers.get("x-ghostcache-route"), document.routeLabel);
+  }
+
+  assert.equal(frontend.requests.length, documents.size);
+  for (const upstream of frontend.requests) {
+    assert.equal(upstream.headers.get("authorization"), null);
+    assert.equal(upstream.headers.get("cookie"), null);
+    assert.equal(new URL(upstream.url).search, "?version=1");
+  }
+});
+
+test("missing discovery documents preserve the frontend status body and content type without caching", async () => {
+  const frontend = serviceBinding(() => new Response("missing sitemap", {
+    status: 404,
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "public, max-age=3600",
+    },
+  }));
+
+  const response = await worker.fetch(request("/sitemap.xml"), {
+    API_URL,
+    FRONTEND_SERVICE: frontend,
+  }, {});
+
+  assert.equal(response.status, 404);
+  assert.equal(await response.text(), "missing sitemap");
+  assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(response.headers.get("cache-control"), "no-store, max-age=0");
+  assert.equal(response.headers.get("x-ghostcache-route"), "sitemap");
+  assert.equal(new URL(frontend.requests[0].url).pathname, "/sitemap.xml");
+});
+
 test("all frontend route classes strip credentials", async () => {
   const frontend = serviceBinding(() => new Response("ok"));
   const cases = [

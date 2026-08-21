@@ -29,6 +29,11 @@ const API_COMPAT_PREFIXES = [
 ];
 
 const STATIC_PREFIXES = ["/assets/", "/static/"];
+const PUBLIC_DISCOVERY_ROUTES = new Map([
+  ["/robots.txt", "robots"],
+  ["/sitemap.xml", "sitemap"],
+]);
+const PUBLIC_DISCOVERY_CACHE_CONTROL = "public, max-age=3600";
 const EDGE_ZONE = "ghostcache.app";
 const AWS_FRONTEND_HOST = "aws-dev.ghostcache.app";
 const AWS_WEST_READ_EXACT_PATHS = new Set([
@@ -227,6 +232,21 @@ function classifyRoute(request, url) {
 
   if (pathname.startsWith("/maps/view/") && isFrontendRead) {
     return frontendShellRoute("maps-view");
+  }
+
+  const publicDiscoveryLabel = PUBLIC_DISCOVERY_ROUTES.get(pathname);
+  if (publicDiscoveryLabel) {
+    // Cloudflare may answer GET /robots.txt at the zone layer when its managed
+    // robots feature is enabled. Keep direct Worker behavior deterministic:
+    // preserve the source-owned path and use frontend assets, never the SPA.
+    return {
+      kind: "frontend-discovery",
+      origin: "frontend",
+      preservePath: true,
+      cacheControl: PUBLIC_DISCOVERY_CACHE_CONTROL,
+      stripAuthorization: true,
+      routeLabel: publicDiscoveryLabel,
+    };
   }
 
   if (pathname === "/asset-manifest.json") {
