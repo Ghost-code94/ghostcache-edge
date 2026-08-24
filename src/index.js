@@ -38,6 +38,8 @@ const EDGE_ZONE = "ghostcache.app";
 const AWS_FRONTEND_HOST = "aws-dev.ghostcache.app";
 const CANONICAL_FRONTEND_HOSTS = new Set([EDGE_ZONE, `www.${EDGE_ZONE}`]);
 const RUNTIME_CONFIG_PATH = "/runtime-config.js";
+const RUNTIME_HEALTH_PATH = "/.well-known/ghostcache/runtime-health";
+const RUNTIME_EAST_HEALTH_PATH = "/.well-known/ghostcache/runtime-health/east";
 const AWS_WEST_READ_EXACT_PATHS = new Set([
   "/health",
   "/health/ready",
@@ -177,6 +179,19 @@ function classifyRoute(request, url) {
 
   if (pathname === RUNTIME_CONFIG_PATH) {
     return { kind: "runtime-config", routeLabel: "runtime-config" };
+  }
+
+  if (pathname === RUNTIME_HEALTH_PATH || pathname === RUNTIME_EAST_HEALTH_PATH) {
+    return {
+      kind: "runtime-health",
+      origin: "api",
+      rewritePath: "/health",
+      noStore: true,
+      disableCfCache: true,
+      stripAuthorization: true,
+      routeLabel: pathname === RUNTIME_EAST_HEALTH_PATH ? "runtime-health-east" : "runtime-health",
+      forceAwsEast: pathname === RUNTIME_EAST_HEALTH_PATH,
+    };
   }
 
   if (isSourceMapPath(pathname)) {
@@ -550,6 +565,8 @@ function selectAwsOriginRole(request, route, requestUrl, env = {}) {
   ) {
     return "east";
   }
+
+  if (route.forceAwsEast) return "east";
 
   const effectivePath = route.rewritePath || incomingUrl.pathname;
   if (AWS_WEST_READ_EXACT_PATHS.has(effectivePath)) return "west";

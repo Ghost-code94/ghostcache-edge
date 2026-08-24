@@ -46,6 +46,12 @@ not terminate established WebSockets or stop an already-loaded canonical tab
 that still calls the direct Fly hostname. A production cutover still requires
 an API mutation freeze and client draining.
 
+The workflow uses `/.well-known/ghostcache/runtime-health` and its `/east`
+variant for credential-free data-plane validation. Both rewrite internally to
+the API's public `/health` endpoint; AWS sends the normal probe to West and
+forces the `/east` variant to East. Fly receives the normal probe directly.
+These endpoints are no-store and discard caller authorization headers.
+
 ## Responsibilities
 
 - Select the Fly or AWS API origin from the request hostname.

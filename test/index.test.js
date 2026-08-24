@@ -496,6 +496,43 @@ test("canonical runtime selection sends reads West and writes East when promoted
   assert.equal(east.resolveOverride, AWS_EAST_ORIGIN_HOST);
 });
 
+test("runtime health probes exercise West and forced East without authentication", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (candidate, init) => {
+    calls.push({ candidate, init });
+    return new Response('{"status":"ok"}', {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const env = { API_URL, AWS_EAST_ORIGIN_HOST, AWS_WEST_ORIGIN_HOST };
+  const westResponse = await worker.fetch(
+    requestForHost("aws-dev.ghostcache.app", "/.well-known/ghostcache/runtime-health", {
+      headers: { authorization: "Bearer must-not-forward" },
+    }),
+    env,
+    {},
+  );
+  const eastResponse = await worker.fetch(
+    requestForHost("aws-dev.ghostcache.app", "/.well-known/ghostcache/runtime-health/east"),
+    env,
+    {},
+  );
+
+  assert.equal(new URL(calls[0].candidate.url).pathname, "/health");
+  assert.equal(calls[0].candidate.headers.get("authorization"), null);
+  assert.equal(calls[0].init.cf.resolveOverride, AWS_WEST_ORIGIN_HOST);
+  assert.equal(westResponse.headers.get("x-ghostcache-origin-role"), "west-read");
+  assert.equal(new URL(calls[1].candidate.url).pathname, "/health");
+  assert.equal(calls[1].init.cf.resolveOverride, AWS_EAST_ORIGIN_HOST);
+  assert.equal(eastResponse.headers.get("x-ghostcache-origin-role"), "east");
+});
+
 test("AWS preview remains on AWS even when canonical traffic is on Fly", () => {
   const config = runtimeConfigFor(new URL("https://aws-dev.ghostcache.app/runtime-config.js"), {
     PRIMARY_RUNTIME: "fly",

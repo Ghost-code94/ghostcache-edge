@@ -68,12 +68,12 @@ jobs:
 
           curl --fail --silent --show-error --retry 3 --retry-delay 5 \
             --dump-header east.headers --output /dev/null \
-            https://aws-dev.ghostcache.app/api/auth/csrf
+            https://aws-dev.ghostcache.app/.well-known/ghostcache/runtime-health/east
           grep -qi '^x-ghostcache-origin-role: east' east.headers
 
           curl --fail --silent --show-error --retry 3 --retry-delay 5 \
             --dump-header west.headers --output /dev/null \
-            https://aws-dev.ghostcache.app/api/public-config
+            https://aws-dev.ghostcache.app/.well-known/ghostcache/runtime-health
           grep -qi '^x-ghostcache-origin-role: west-read' west.headers
 
       - name: Select runtime and verify canonical traffic
@@ -129,11 +129,16 @@ jobs:
             sleep 5
           done
 
-          curl --fail --silent --show-error \
+          curl --fail --silent --show-error --retry 3 --retry-delay 5 \
             --dump-header canonical.headers --output /dev/null \
-            https://ghostcache.app/api/public-config
+            https://ghostcache.app/.well-known/ghostcache/runtime-health
           if [ "$TARGET_RUNTIME" = "aws" ]; then
             grep -qi '^x-ghostcache-origin-role: west-read' canonical.headers
+
+            curl --fail --silent --show-error --retry 3 --retry-delay 5 \
+              --dump-header canonical-east.headers --output /dev/null \
+              https://ghostcache.app/.well-known/ghostcache/runtime-health/east
+            grep -qi '^x-ghostcache-origin-role: east' canonical-east.headers
           else
             if grep -qi '^x-ghostcache-origin-role:' canonical.headers; then
               echo "Fly rollback still returned an AWS origin marker." >&2
