@@ -1,0 +1,131 @@
+name: Select Primary Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_runtime:
+        description: "Runtime for ghostcache.app (aws-dev remains AWS)"
+        required: true
+        type: choice
+        default: fly
+        options:
+          - fly
+          - aws
+      confirmation:
+        description: "AWS: promote:aws:discardable-staging-writes; Fly: rollback:fly:discard-aws-writes"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: primary-runtime-selection
+  cancel-in-progress: false
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    environment: primary-runtime
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test edge routing
+        run: npm test
+
+      - name: Validate explicit confirmation
+        env:
+          TARGET_RUNTIME: ${{ inputs.target_runtime }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          if [ "$TARGET_RUNTIME" = "aws" ]; then
+            expected="promote:aws:discardable-staging-writes"
+          else
+            expected="rollback:fly:discard-aws-writes"
+          fi
+          if [ "$CONFIRMATION" != "$expected" ]; then
+            echo "Confirmation mismatch. Expected: $expected" >&2
+            exit 1
+          fi
+
+      - name: Verify disposable AWS runtime before promotion
+        if: inputs.target_runtime == 'aws'
+        run: |
+          curl --fail --silent --show-error https://ghostcache.app/ \
+            | grep -q 'src="/runtime-config.js"'
+
+          curl --fail --silent --show-error --retry 3 --retry-delay 5 \
+            --dump-header east.headers --output /dev/null \
+            https://aws-dev.ghostcache.app/api/auth/csrf
+          grep -qi '^x-ghostcache-origin-role: east' east.headers
+
+          curl --fail --silent --show-error --retry 3 --retry-delay 5 \
+            --dump-header west.headers --output /dev/null \
+            https://aws-dev.ghostcache.app/api/public-config
+          grep -qi '^x-ghostcache-origin-role: west-read' west.headers
+
+      - name: Select runtime and verify canonical traffic
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TARGET_RUNTIME: ${{ inputs.target_runtime }}
+        run: |
+          set_runtime() {
+            printf '%s' "$1" | npx wrangler secret put PRIMARY_RUNTIME
+          }
+
+          rollback_on_error() {
+            status=$?
+            trap - ERR
+            if [ "$TARGET_RUNTIME" = "aws" ]; then
+              echo "AWS validation failed; routing ghostcache.app back to Fly." >&2
+              set_runtime fly
+            fi
+            exit "$status"
+          }
+          trap rollback_on_error ERR
+
+          set_runtime "$TARGET_RUNTIME"
+
+          for attempt in 1 2 3 4 5 6; do
+            advertised=$(curl --fail --silent --show-error \
+              https://ghostcache.app/runtime-config.js || true)
+            if printf '%s' "$advertised" | grep -q "\"runtime\":\"$TARGET_RUNTIME\""; then
+              break
+            fi
+            if [ "$attempt" = 6 ]; then
+              echo "Runtime selection did not become visible." >&2
+              exit 1
+            fi
+            sleep 5
+          done
+
+          curl --fail --silent --show-error \
+            --dump-header canonical.headers --output /dev/null \
+            https://ghostcache.app/api/public-config
+          if [ "$TARGET_RUNTIME" = "aws" ]; then
+            grep -qi '^x-ghostcache-origin-role: west-read' canonical.headers
+          else
+            if grep -qi '^x-ghostcache-origin-role:' canonical.headers; then
+              echo "Fly rollback still returned an AWS origin marker." >&2
+              exit 1
+            fi
+          fi
+
+          trap - ERR
+          echo "ghostcache.app now routes application traffic to $TARGET_RUNTIME."
+          if [ "$TARGET_RUNTIME" = "fly" ]; then
+            echo "AWS-only staging writes are intentionally not synchronized back to Fly."
+          fi

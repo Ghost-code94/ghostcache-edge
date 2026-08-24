@@ -36,6 +36,8 @@ const PUBLIC_DISCOVERY_ROUTES = new Map([
 const PUBLIC_DISCOVERY_CACHE_CONTROL = "public, max-age=3600";
 const EDGE_ZONE = "ghostcache.app";
 const AWS_FRONTEND_HOST = "aws-dev.ghostcache.app";
+const CANONICAL_FRONTEND_HOSTS = new Set([EDGE_ZONE, `www.${EDGE_ZONE}`]);
+const RUNTIME_CONFIG_PATH = "/runtime-config.js";
 const AWS_WEST_READ_EXACT_PATHS = new Set([
   "/health",
   "/health/ready",
@@ -114,6 +116,10 @@ async function handleRequest(request, env, ctx) {
     });
   }
 
+  if (route.kind === "runtime-config") {
+    return runtimeConfigResponse(request, env, requestId, url);
+  }
+
   if (route.kind === "source-map-not-found") {
     return new Response(null, {
       status: 404,
@@ -140,7 +146,7 @@ async function handleRequest(request, env, ctx) {
       requestId,
       route,
       target: resolveOriginTarget(env, route.origin, url, {
-        awsOriginRole: selectAwsOriginRole(request, route, url),
+        awsOriginRole: selectAwsOriginRole(request, route, url, env),
       }),
     });
   }
@@ -150,7 +156,7 @@ async function handleRequest(request, env, ctx) {
     requestId,
     route,
     target: resolveOriginTarget(env, route.origin, url, {
-      awsOriginRole: selectAwsOriginRole(request, route, url),
+      awsOriginRole: selectAwsOriginRole(request, route, url, env),
     }),
   });
 }
@@ -163,6 +169,10 @@ function classifyRoute(request, url) {
 
   if (pathname === "/healthz") {
     return { kind: "health" };
+  }
+
+  if (pathname === RUNTIME_CONFIG_PATH) {
+    return { kind: "runtime-config", routeLabel: "runtime-config" };
   }
 
   if (isSourceMapPath(pathname)) {
@@ -373,6 +383,69 @@ function optionalEnv(env, key) {
   return value || "";
 }
 
+function selectedPrimaryRuntime(env) {
+  return String(env.PRIMARY_RUNTIME || "").trim().toLowerCase() === "aws" ? "aws" : "fly";
+}
+
+function usesAwsRuntime(requestUrl, env) {
+  const incomingUrl = requestUrl instanceof URL ? requestUrl : new URL(String(requestUrl));
+  const hostname = incomingUrl.hostname.toLowerCase();
+  if (hostname === AWS_FRONTEND_HOST) return true;
+  return CANONICAL_FRONTEND_HOSTS.has(hostname) && selectedPrimaryRuntime(env) === "aws";
+}
+
+function runtimeConfigFor(requestUrl, env) {
+  if (usesAwsRuntime(requestUrl, env)) {
+    return {
+      runtime: "aws",
+      apiBase: "/api",
+      webSocketBase: "/ws",
+      csrfCookieName: "csrf_token_aws_dev",
+    };
+  }
+
+  const apiOrigin = requireEnv(env, "API_URL");
+  const webSocketOrigin = new URL(apiOrigin);
+  webSocketOrigin.protocol = webSocketOrigin.protocol === "https:" ? "wss:" : "ws:";
+  webSocketOrigin.pathname = "/ws";
+  webSocketOrigin.search = "";
+  webSocketOrigin.hash = "";
+  return {
+    runtime: "fly",
+    apiBase: `${apiOrigin}/api`,
+    webSocketBase: webSocketOrigin.toString().replace(/\/$/, ""),
+    csrfCookieName: "csrf_token",
+  };
+}
+
+function runtimeConfigResponse(request, env, requestId, requestUrl) {
+  if (!isReadMethod(request.method)) {
+    return new Response(null, {
+      status: 405,
+      headers: {
+        allow: "GET, HEAD",
+        "cache-control": "no-store, max-age=0",
+        "x-request-id": requestId,
+      },
+    });
+  }
+
+  const config = runtimeConfigFor(requestUrl, env);
+  const body = `globalThis.__GHOSTCACHE_RUNTIME__=${JSON.stringify(config)};\n`;
+  return new Response(request.method.toUpperCase() === "HEAD" ? null : body, {
+    status: 200,
+    headers: {
+      "cache-control": "no-store, max-age=0",
+      "content-type": "application/javascript; charset=utf-8",
+      "cross-origin-resource-policy": "same-origin",
+      "x-content-type-options": "nosniff",
+      "x-ghostcache-route": "runtime-config",
+      "x-ghostcache-runtime": config.runtime,
+      "x-request-id": requestId,
+    },
+  });
+}
+
 function requireHostnameEnv(env, key) {
   const value = requireEnv(env, key).toLowerCase();
   const isInEdgeZone = value === EDGE_ZONE || value.endsWith(`.${EDGE_ZONE}`);
@@ -390,7 +463,7 @@ function requireHostnameEnv(env, key) {
 function resolveOriginTarget(env, originName, requestUrl, options = {}) {
   if (originName === "api") {
     const incomingUrl = requestUrl instanceof URL ? requestUrl : new URL(String(requestUrl));
-    if (incomingUrl.hostname.toLowerCase() === AWS_FRONTEND_HOST) {
+    if (usesAwsRuntime(incomingUrl, env)) {
       const eastOriginHost = requireAwsEastOriginHost(env);
       if (options.awsOriginRole === "west") {
         return {
@@ -435,10 +508,10 @@ function requireAwsEastOriginHost(env) {
   return requireHostnameEnv(env, "AWS_ORIGIN_HOST");
 }
 
-function selectAwsOriginRole(request, route, requestUrl) {
+function selectAwsOriginRole(request, route, requestUrl, env = {}) {
   const incomingUrl = requestUrl instanceof URL ? requestUrl : new URL(String(requestUrl));
   if (
-    incomingUrl.hostname.toLowerCase() !== AWS_FRONTEND_HOST ||
+    !usesAwsRuntime(incomingUrl, env) ||
     route.origin !== "api" ||
     route.kind === "websocket" ||
     !isReadMethod(request.method)
@@ -720,5 +793,7 @@ export {
   classifyRoute,
   isNavigationRequest,
   resolveOriginTarget,
+  runtimeConfigFor,
   selectAwsOriginRole,
+  selectedPrimaryRuntime,
 };

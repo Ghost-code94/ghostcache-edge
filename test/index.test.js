@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import worker, { classifyRoute, resolveOriginTarget, selectAwsOriginRole } from "../src/index.js";
+import worker, {
+  classifyRoute,
+  resolveOriginTarget,
+  runtimeConfigFor,
+  selectAwsOriginRole,
+  selectedPrimaryRuntime,
+} from "../src/index.js";
 
 const API_URL = "https://api.example.test";
 const AWS_EAST_ORIGIN_HOST = "aws-origin-dev.ghostcache.app";
@@ -423,6 +429,61 @@ test("origin selection ignores spoofable forwarding headers", () => {
 
   assert.equal(target.baseUrl, API_URL);
   assert.equal(target.resolveOverride, "");
+});
+
+test("canonical runtime selection defaults safely to Fly", () => {
+  for (const value of [undefined, "", "fly", "unexpected", " AWS "]) {
+    assert.equal(selectedPrimaryRuntime({ PRIMARY_RUNTIME: value }), value === " AWS " ? "aws" : "fly");
+  }
+
+  const target = resolveOriginTarget(
+    { API_URL, AWS_EAST_ORIGIN_HOST, PRIMARY_RUNTIME: "unexpected" },
+    "api",
+    new URL("https://ghostcache.app/api/user-info"),
+  );
+  assert.equal(target.baseUrl, API_URL);
+  assert.equal(target.resolveOverride, "");
+});
+
+test("canonical runtime selection sends reads West and writes East when promoted", () => {
+  const env = {
+    API_URL,
+    AWS_EAST_ORIGIN_HOST,
+    AWS_WEST_ORIGIN_HOST,
+    PRIMARY_RUNTIME: "aws",
+  };
+  const read = request("/api/feed");
+  const write = request("/api/feed", { method: "POST" });
+
+  assert.equal(selectAwsOriginRole(read, classifyRoute(read, new URL(read.url)), new URL(read.url), env), "west");
+  assert.equal(selectAwsOriginRole(write, classifyRoute(write, new URL(write.url)), new URL(write.url), env), "east");
+
+  const west = resolveOriginTarget(env, "api", new URL(read.url), { awsOriginRole: "west" });
+  const east = resolveOriginTarget(env, "api", new URL(write.url), { awsOriginRole: "east" });
+  assert.equal(west.baseUrl, "https://ghostcache.app");
+  assert.equal(west.resolveOverride, AWS_WEST_ORIGIN_HOST);
+  assert.equal(east.baseUrl, "https://ghostcache.app");
+  assert.equal(east.resolveOverride, AWS_EAST_ORIGIN_HOST);
+});
+
+test("AWS preview remains on AWS even when canonical traffic is on Fly", () => {
+  const config = runtimeConfigFor(new URL("https://aws-dev.ghostcache.app/runtime-config.js"), {
+    PRIMARY_RUNTIME: "fly",
+  });
+  assert.equal(config.runtime, "aws");
+  assert.equal(config.apiBase, "/api");
+});
+
+test("runtime config advertises matching API, WebSocket, and CSRF settings without caching", async () => {
+  const flyResponse = await worker.fetch(request("/runtime-config.js"), { API_URL }, {});
+  assert.equal(flyResponse.status, 200);
+  assert.equal(flyResponse.headers.get("cache-control"), "no-store, max-age=0");
+  assert.equal(flyResponse.headers.get("x-ghostcache-runtime"), "fly");
+  assert.match(await flyResponse.text(), /"apiBase":"https:\/\/api\.example\.test\/api"/);
+  assert.match(await (await worker.fetch(request("/runtime-config.js"), {
+    API_URL,
+    PRIMARY_RUNTIME: "aws",
+  }, {})).text(), /"runtime":"aws","apiBase":"\/api","webSocketBase":"\/ws","csrfCookieName":"csrf_token_aws_dev"/);
 });
 
 test("AWS WebSocket target remains pinned to East", () => {

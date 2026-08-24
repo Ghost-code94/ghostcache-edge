@@ -8,8 +8,8 @@ media, OAuth, payment, and WebSocket traffic to the selected API runtime.
 
 | Browser host | Frontend | API and WebSocket origin |
 | --- | --- | --- |
-| `ghostcache.app` | `FRONTEND_SERVICE` | `https://dev.ghostcache.app` |
-| `www.ghostcache.app` | `FRONTEND_SERVICE` | `https://dev.ghostcache.app` |
+| `ghostcache.app` | `FRONTEND_SERVICE` | Fly by default; AWS only after guarded promotion |
+| `www.ghostcache.app` | `FRONTEND_SERVICE` | Fly by default; AWS only after guarded promotion |
 | `aws-dev.ghostcache.app` | `FRONTEND_SERVICE` | Read allowlist: West; writes, stateful reads, and WebSockets: East |
 
 The Worker keeps the browser-visible host unchanged. For AWS it uses Cloudflare
@@ -17,6 +17,20 @@ The Worker keeps the browser-visible host unchanged. For AWS it uses Cloudflare
 without recursively invoking the public Worker route. Only explicitly audited
 GET/HEAD paths may use the read-only West runtime. Unknown reads fail closed to
 East, and a failed or replication-lagged West read retries once against East.
+
+The no-store `/runtime-config.js` response gives the frontend one consistent
+API base, WebSocket base, and CSRF cookie name. The `PRIMARY_RUNTIME` Worker
+secret controls only the canonical apex and `www` hosts; a missing, `fly`, or
+invalid value selects Fly, while `aws-dev.ghostcache.app` always selects AWS.
+
+Use the manual **Select Primary Runtime** workflow for a cutover. AWS promotion
+requires the exact confirmation `promote:aws:discardable-staging-writes`, checks
+both East and West through `aws-dev`, then validates canonical traffic. A
+failed post-switch check automatically restores Fly. Manual rollback requires
+`rollback:fly:discard-aws-writes` and intentionally performs no AWS-to-Fly data
+synchronization because the current AWS environment is disposable staging.
+Before selecting AWS, apply the infra repository's canonical-host preparation
+described in its promotion runbook.
 
 ## Responsibilities
 
@@ -53,6 +67,10 @@ Runtime variables in [wrangler.toml](wrangler.toml):
 - `API_URL`: Fly API origin.
 - `AWS_EAST_ORIGIN_HOST`: same-zone East AWS origin alias used by `resolveOverride`.
 - `AWS_WEST_ORIGIN_HOST`: same-zone read-only West AWS origin alias.
+
+`PRIMARY_RUNTIME` is a Worker secret managed by the manual selection workflow,
+not a committed Wrangler variable. Do not add a default that can accidentally
+promote AWS during an ordinary edge deployment.
 
 Required GitHub Actions secrets:
 
