@@ -445,6 +445,36 @@ test("canonical runtime selection defaults safely to Fly", () => {
   assert.equal(target.resolveOverride, "");
 });
 
+test("canonical maintenance mode blocks access, expires to Fly, and leaves preview validation available", async () => {
+  const activeMaintenance = `maintenance:${Math.floor(Date.now() / 1000) + 900}`;
+  const expiredMaintenance = `maintenance:${Math.floor(Date.now() / 1000) - 1}`;
+  assert.equal(selectedPrimaryRuntime({ PRIMARY_RUNTIME: activeMaintenance }), "maintenance");
+  assert.equal(selectedPrimaryRuntime({ PRIMARY_RUNTIME: expiredMaintenance }), "fly");
+
+  for (const candidate of [
+    request("/"),
+    request("/api/public-config"),
+    requestForHost("www.ghostcache.app", "/runtime-config.js"),
+  ]) {
+    const response = await worker.fetch(candidate, { PRIMARY_RUNTIME: activeMaintenance }, {});
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("cache-control"), "no-store, max-age=0");
+    assert.equal(response.headers.get("retry-after"), "30");
+    assert.equal(response.headers.get("x-ghostcache-runtime"), "maintenance");
+  }
+
+  const health = await worker.fetch(request("/healthz"), { PRIMARY_RUNTIME: activeMaintenance }, {});
+  assert.equal(health.status, 200);
+
+  const preview = await worker.fetch(
+    requestForHost("aws-dev.ghostcache.app", "/runtime-config.js"),
+    { PRIMARY_RUNTIME: activeMaintenance },
+    {},
+  );
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get("x-ghostcache-runtime"), "aws");
+});
+
 test("canonical runtime selection sends reads West and writes East when promoted", () => {
   const env = {
     API_URL,

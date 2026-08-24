@@ -32,6 +32,20 @@ synchronization because the current AWS environment is disposable staging.
 Before selecting AWS, apply the infra repository's canonical-host preparation
 described in its promotion runbook.
 
+Immediately before either transition, the workflow stores a time-bounded
+`maintenance:<expiry>` routing state. The canonical apex and `www` then return
+no-store `503` responses with `Retry-After: 30` for frontend, API, media, and
+new WebSocket requests. `/healthz` remains available, and `aws-dev` remains
+reachable for staging validation. Once the target passes canonical checks, the
+workflow replaces maintenance with `aws` or `fly`. Any error attempts to
+restore Fly; if the runner disappears before cleanup, maintenance expires after
+15 minutes and the Worker fails safe to Fly.
+
+This staging freeze covers new requests through the canonical Worker. It does
+not terminate established WebSockets or stop an already-loaded canonical tab
+that still calls the direct Fly hostname. A production cutover still requires
+an API mutation freeze and client draining.
+
 ## Responsibilities
 
 - Select the Fly or AWS API origin from the request hostname.
@@ -68,9 +82,11 @@ Runtime variables in [wrangler.toml](wrangler.toml):
 - `AWS_EAST_ORIGIN_HOST`: same-zone East AWS origin alias used by `resolveOverride`.
 - `AWS_WEST_ORIGIN_HOST`: same-zone read-only West AWS origin alias.
 
-`PRIMARY_RUNTIME` is a Worker secret managed by the manual selection workflow,
-not a committed Wrangler variable. Do not add a default that can accidentally
-promote AWS during an ordinary edge deployment.
+`PRIMARY_RUNTIME` is a Worker secret managed by the manual selection workflow.
+Its accepted states are `fly`, `aws`, and a workflow-generated, time-bounded
+`maintenance:<unix-expiry>`. Missing, malformed, or expired values fail safe to
+Fly. Do not add a committed default that can accidentally promote AWS during
+an ordinary edge deployment.
 
 Required GitHub Actions secrets:
 

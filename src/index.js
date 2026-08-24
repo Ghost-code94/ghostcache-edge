@@ -116,6 +116,10 @@ async function handleRequest(request, env, ctx) {
     });
   }
 
+  if (isCanonicalFrontendHost(url.hostname) && selectedPrimaryRuntime(env) === "maintenance") {
+    return maintenanceResponse(request, requestId);
+  }
+
   if (route.kind === "runtime-config") {
     return runtimeConfigResponse(request, env, requestId, url);
   }
@@ -384,14 +388,42 @@ function optionalEnv(env, key) {
 }
 
 function selectedPrimaryRuntime(env) {
-  return String(env.PRIMARY_RUNTIME || "").trim().toLowerCase() === "aws" ? "aws" : "fly";
+  const value = String(env.PRIMARY_RUNTIME || "").trim().toLowerCase();
+  if (value === "aws") return "aws";
+
+  const maintenanceMatch = /^maintenance:(\d+)$/.exec(value);
+  if (maintenanceMatch && Number(maintenanceMatch[1]) > Math.floor(Date.now() / 1000)) {
+    return "maintenance";
+  }
+
+  return "fly";
+}
+
+function isCanonicalFrontendHost(hostname) {
+  return CANONICAL_FRONTEND_HOSTS.has(String(hostname || "").toLowerCase());
 }
 
 function usesAwsRuntime(requestUrl, env) {
   const incomingUrl = requestUrl instanceof URL ? requestUrl : new URL(String(requestUrl));
   const hostname = incomingUrl.hostname.toLowerCase();
   if (hostname === AWS_FRONTEND_HOST) return true;
-  return CANONICAL_FRONTEND_HOSTS.has(hostname) && selectedPrimaryRuntime(env) === "aws";
+  return isCanonicalFrontendHost(hostname) && selectedPrimaryRuntime(env) === "aws";
+}
+
+function maintenanceResponse(request, requestId) {
+  const body = "GhostCache is temporarily unavailable while routing is switched.\n";
+  return new Response(request.method.toUpperCase() === "HEAD" ? null : body, {
+    status: 503,
+    headers: {
+      "cache-control": "no-store, max-age=0",
+      "content-type": "text/plain; charset=utf-8",
+      "retry-after": "30",
+      "x-content-type-options": "nosniff",
+      "x-ghostcache-route": "runtime-maintenance",
+      "x-ghostcache-runtime": "maintenance",
+      "x-request-id": requestId,
+    },
+  });
 }
 
 function runtimeConfigFor(requestUrl, env) {

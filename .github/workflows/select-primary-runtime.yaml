@@ -89,13 +89,30 @@ jobs:
           rollback_on_error() {
             status=$?
             trap - ERR
-            if [ "$TARGET_RUNTIME" = "aws" ]; then
-              echo "AWS validation failed; routing ghostcache.app back to Fly." >&2
-              set_runtime fly
-            fi
+            echo "Runtime transition failed; routing ghostcache.app back to Fly." >&2
+            set_runtime fly
             exit "$status"
           }
           trap rollback_on_error ERR
+
+          maintenance_expires_at=$(( $(date +%s) + 900 ))
+          set_runtime "maintenance:$maintenance_expires_at"
+
+          for attempt in 1 2 3 4 5 6; do
+            maintenance_status=$(curl --silent --show-error \
+              --dump-header maintenance.headers --output /dev/null \
+              --write-out '%{http_code}' \
+              https://ghostcache.app/runtime-config.js || true)
+            if [ "$maintenance_status" = "503" ] && \
+              grep -qi '^x-ghostcache-runtime: maintenance' maintenance.headers; then
+              break
+            fi
+            if [ "$attempt" = 6 ]; then
+              echo "Canonical maintenance mode did not become visible." >&2
+              exit 1
+            fi
+            sleep 5
+          done
 
           set_runtime "$TARGET_RUNTIME"
 
