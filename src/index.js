@@ -451,16 +451,10 @@ function runtimeConfigFor(requestUrl, env) {
     };
   }
 
-  const apiOrigin = requireEnv(env, "API_URL");
-  const webSocketOrigin = new URL(apiOrigin);
-  webSocketOrigin.protocol = webSocketOrigin.protocol === "https:" ? "wss:" : "ws:";
-  webSocketOrigin.pathname = "/ws";
-  webSocketOrigin.search = "";
-  webSocketOrigin.hash = "";
   return {
     runtime: "fly",
-    apiBase: `${apiOrigin}/api`,
-    webSocketBase: webSocketOrigin.toString().replace(/\/$/, ""),
+    apiBase: "/api",
+    webSocketBase: "/ws",
     csrfCookieName: "csrf_token",
   };
 }

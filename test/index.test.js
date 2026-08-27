@@ -546,7 +546,7 @@ test("runtime config advertises matching API, WebSocket, and CSRF settings witho
   assert.equal(flyResponse.status, 200);
   assert.equal(flyResponse.headers.get("cache-control"), "no-store, max-age=0");
   assert.equal(flyResponse.headers.get("x-ghostcache-runtime"), "fly");
-  assert.match(await flyResponse.text(), /"apiBase":"https:\/\/api\.example\.test\/api"/);
+  assert.match(await flyResponse.text(), /"runtime":"fly","apiBase":"\/api","webSocketBase":"\/ws","csrfCookieName":"csrf_token"/);
   assert.match(await (await worker.fetch(request("/runtime-config.js"), {
     API_URL,
     PRIMARY_RUNTIME: "aws",

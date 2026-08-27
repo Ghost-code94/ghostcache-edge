@@ -19,7 +19,9 @@ GET/HEAD paths may use the read-only West runtime. Unknown reads fail closed to
 East, and a failed or replication-lagged West read retries once against East.
 
 The no-store `/runtime-config.js` response gives the frontend one consistent
-API base, WebSocket base, and CSRF cookie name. The `PRIMARY_RUNTIME` Worker
+same-origin API base, WebSocket base, and CSRF cookie name. Keeping browser
+traffic on `/api` and `/ws` ensures the Worker adds the edge proof before it
+proxies to either runtime. The `PRIMARY_RUNTIME` Worker
 secret controls only the canonical apex and `www` hosts; a missing, `fly`, or
 invalid value selects Fly, while `aws-dev.ghostcache.app` always selects AWS.
 
