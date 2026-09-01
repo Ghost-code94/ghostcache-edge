@@ -38,6 +38,96 @@ function serviceBinding(responder = () => new Response("ok")) {
   };
 }
 
+function r2Object(body, options = {}) {
+  const bytes = new TextEncoder().encode(body);
+  return {
+    body: new Response(bytes).body,
+    httpEtag: '"tutorial-etag"',
+    range: options.range,
+    size: options.size || bytes.byteLength,
+    writeHttpMetadata(headers) {
+      headers.set("content-type", "video/mp4");
+    },
+  };
+}
+
+function publicMediaBinding() {
+  const calls = [];
+  const object = r2Object("video-data");
+  return {
+    calls,
+    async get(key, options) {
+      calls.push({ method: "get", key, options });
+      if (options?.range) {
+        return r2Object("deo", {
+          range: { offset: 2, length: 3 },
+          size: object.size,
+        });
+      }
+      return object;
+    },
+    async head(key) {
+      calls.push({ method: "head", key });
+      return {
+        ...object,
+        body: undefined,
+        range: { offset: 0, length: object.size },
+      };
+    },
+  };
+}
+
+test("tutorial MP4 is served from R2 without reaching an application origin", async () => {
+  const publicMedia = publicMediaBinding();
+
+  const response = await worker.fetch(request("/tutorials/create-and-navigate-mind-maps.mp4"), {
+    PUBLIC_MEDIA: publicMedia,
+  }, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "video-data");
+  assert.equal(response.headers.get("content-type"), "video/mp4");
+  assert.equal(response.headers.get("accept-ranges"), "bytes");
+  assert.equal(response.headers.get("cache-control"), "public, max-age=86400");
+  assert.equal(response.headers.get("x-ghostcache-route"), "tutorial-media");
+  assert.deepEqual(publicMedia.calls, [{
+    method: "get",
+    key: "tutorials/create-and-navigate-mind-maps.mp4",
+    options: undefined,
+  }]);
+});
+
+test("tutorial MP4 supports browser range and metadata requests", async () => {
+  const publicMedia = publicMediaBinding();
+  const rangeResponse = await worker.fetch(request("/tutorials/create-and-navigate-mind-maps.mp4", {
+    headers: { range: "bytes=2-4" },
+  }), { PUBLIC_MEDIA: publicMedia }, {});
+
+  assert.equal(rangeResponse.status, 206);
+  assert.equal(await rangeResponse.text(), "deo");
+  assert.equal(rangeResponse.headers.get("content-range"), "bytes 2-4/10");
+  assert.equal(rangeResponse.headers.get("content-length"), "3");
+  assert.equal(publicMedia.calls[0].options.range.get("range"), "bytes=2-4");
+
+  const headResponse = await worker.fetch(request("/tutorials/create-and-navigate-mind-maps.mp4", {
+    method: "HEAD",
+  }), { PUBLIC_MEDIA: publicMedia }, {});
+
+  assert.equal(headResponse.status, 200);
+  assert.equal(await headResponse.text(), "");
+  assert.equal(headResponse.headers.get("content-length"), "10");
+  assert.equal(publicMedia.calls[1].method, "head");
+});
+
+test("tutorial media rejects writes", async () => {
+  const response = await worker.fetch(request("/tutorials/create-and-navigate-mind-maps.mp4", {
+    method: "POST",
+  }), { PUBLIC_MEDIA: publicMediaBinding() }, {});
+
+  assert.equal(response.status, 405);
+  assert.equal(response.headers.get("allow"), "GET, HEAD");
+});
+
 test("frontend service binding is preferred and SPA navigations request index.html", async () => {
   const frontend = serviceBinding(() => new Response("shell", {
     headers: { "content-type": "text/html" },

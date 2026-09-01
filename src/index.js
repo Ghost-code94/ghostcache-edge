@@ -29,6 +29,13 @@ const API_COMPAT_PREFIXES = [
 ];
 
 const STATIC_PREFIXES = ["/assets/", "/static/"];
+const TUTORIAL_MEDIA_PATHS = new Map([
+  [
+    "/tutorials/create-and-navigate-mind-maps.mp4",
+    "tutorials/create-and-navigate-mind-maps.mp4",
+  ],
+]);
+const PUBLIC_MEDIA_CACHE_CONTROL = "public, max-age=86400";
 const PUBLIC_DISCOVERY_ROUTES = new Map([
   ["/robots.txt", "robots"],
   ["/sitemap.xml", "sitemap"],
@@ -118,6 +125,10 @@ async function handleRequest(request, env, ctx) {
     });
   }
 
+  if (route.kind === "tutorial-media") {
+    return tutorialMediaResponse(request, env, requestId, route);
+  }
+
   if (isCanonicalFrontendHost(url.hostname) && selectedPrimaryRuntime(env) === "maintenance") {
     return maintenanceResponse(request, requestId);
   }
@@ -175,6 +186,15 @@ function classifyRoute(request, url) {
 
   if (pathname === "/healthz") {
     return { kind: "health" };
+  }
+
+  const tutorialMediaKey = TUTORIAL_MEDIA_PATHS.get(pathname);
+  if (tutorialMediaKey) {
+    return {
+      kind: "tutorial-media",
+      objectKey: tutorialMediaKey,
+      routeLabel: "tutorial-media",
+    };
   }
 
   if (pathname === RUNTIME_CONFIG_PATH) {
@@ -337,6 +357,70 @@ function classifyRoute(request, url) {
   }
 
   return frontendResourceRoute("frontend-resource");
+}
+
+async function tutorialMediaResponse(request, env, requestId, route) {
+  const method = request.method.toUpperCase();
+  if (!isReadMethod(method)) {
+    return new Response(null, {
+      status: 405,
+      headers: {
+        allow: "GET, HEAD",
+        "cache-control": "no-store, max-age=0",
+        "x-request-id": requestId,
+      },
+    });
+  }
+
+  const bucket = env.PUBLIC_MEDIA;
+  if (!bucket || typeof bucket.get !== "function" || typeof bucket.head !== "function") {
+    throw new Error("Missing required R2 binding: PUBLIC_MEDIA");
+  }
+
+  const hasRangeRequest = method === "GET" && request.headers.has("range");
+  const object = method === "HEAD"
+    ? await bucket.head(route.objectKey)
+    : await bucket.get(route.objectKey, hasRangeRequest
+      ? { range: request.headers }
+      : undefined);
+
+  if (object === null) {
+    return new Response(null, {
+      status: 404,
+      headers: {
+        "cache-control": "no-store, max-age=0",
+        "x-content-type-options": "nosniff",
+        "x-ghostcache-route": route.routeLabel,
+        "x-request-id": requestId,
+      },
+    });
+  }
+
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  headers.set("accept-ranges", "bytes");
+  headers.set("cache-control", PUBLIC_MEDIA_CACHE_CONTROL);
+  headers.set("content-type", headers.get("content-type") || "video/mp4");
+  headers.set("etag", object.httpEtag);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-ghostcache-route", route.routeLabel);
+  headers.set("x-request-id", requestId);
+
+  let status = 200;
+  if (hasRangeRequest && object.range) {
+    const offset = object.range.offset || 0;
+    const length = object.range.length || Math.max(0, object.size - offset);
+    headers.set("content-length", String(length));
+    headers.set("content-range", `bytes ${offset}-${offset + length - 1}/${object.size}`);
+    status = 206;
+  } else {
+    headers.set("content-length", String(object.size));
+  }
+
+  return new Response(method === "HEAD" ? null : object.body, {
+    status,
+    headers,
+  });
 }
 
 function apiCompatRoute(rewritePath, label) {
