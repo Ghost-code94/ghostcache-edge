@@ -38,6 +38,10 @@ const TUTORIAL_MEDIA_PATHS = new Map([
     "/tutorials/send-encrypted-messages.mp4",
     "tutorials/send-encrypted-messages.mp4",
   ],
+  [
+    "/tutorials/build-and-analyze-mind-maps.mp4",
+    "tutorials/build-and-analyze-mind-maps.mp4",
+  ],
 ]);
 const PUBLIC_MEDIA_CACHE_CONTROL = "public, max-age=86400";
 const PUBLIC_DISCOVERY_ROUTES = new Map([

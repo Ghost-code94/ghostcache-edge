@@ -113,6 +113,22 @@ test("encrypted messaging tutorial resolves to its R2 object", async () => {
   }]);
 });
 
+test("mind-map analysis tutorial resolves to its R2 object", async () => {
+  const publicMedia = publicMediaBinding();
+
+  const response = await worker.fetch(request("/tutorials/build-and-analyze-mind-maps.mp4"), {
+    PUBLIC_MEDIA: publicMedia,
+  }, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "video/mp4");
+  assert.deepEqual(publicMedia.calls, [{
+    method: "get",
+    key: "tutorials/build-and-analyze-mind-maps.mp4",
+    options: undefined,
+  }]);
+});
+
 test("tutorial MP4 supports browser range and metadata requests", async () => {
   const publicMedia = publicMediaBinding();
   const rangeResponse = await worker.fetch(request("/tutorials/create-and-navigate-mind-maps.mp4", {
