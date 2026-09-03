@@ -97,6 +97,22 @@ test("tutorial MP4 is served from R2 without reaching an application origin", as
   }]);
 });
 
+test("encrypted messaging tutorial resolves to its R2 object", async () => {
+  const publicMedia = publicMediaBinding();
+
+  const response = await worker.fetch(request("/tutorials/send-encrypted-messages.mp4"), {
+    PUBLIC_MEDIA: publicMedia,
+  }, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "video/mp4");
+  assert.deepEqual(publicMedia.calls, [{
+    method: "get",
+    key: "tutorials/send-encrypted-messages.mp4",
+    options: undefined,
+  }]);
+});
+
 test("tutorial MP4 supports browser range and metadata requests", async () => {
   const publicMedia = publicMediaBinding();
   const rangeResponse = await worker.fetch(request("/tutorials/create-and-navigate-mind-maps.mp4", {
