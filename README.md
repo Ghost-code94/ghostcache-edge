@@ -120,3 +120,16 @@ Deploy manually with `npm run deploy`. Stream production logs with
 The test suite covers origin selection, SPA navigation, compatibility rewrites,
 credential stripping, WebSocket forwarding, cache boundaries, and host-safe AWS
 resolution.
+
+## Shared Neon compute mode (adoption groundwork)
+
+DATABASE_TOPOLOGY=external-shared-primary changes the safety behavior of the edge:
+AWS reads stay on the owner/East compute cell, and maintenance or an invalid
+PRIMARY_RUNTIME remains closed until explicitly changed to fly or aws. Maintenance
+expiry no longer implicitly selects Fly, because routing cannot transfer database
+authority.
+
+Set the same DATABASE_TOPOLOGY GitHub repository variable when eventually enabling
+this Worker configuration. The legacy Select Primary Runtime workflow then refuses
+to run. The coordinated ownership handoff is not implemented yet; do not enable
+shared production traffic using the old routing-only workflow.

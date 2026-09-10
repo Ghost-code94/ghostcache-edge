@@ -497,6 +497,11 @@ function optionalEnv(env, key) {
 function selectedPrimaryRuntime(env) {
   const value = String(env.PRIMARY_RUNTIME || "").trim().toLowerCase();
   if (value === "aws") return "aws";
+  if (env.DATABASE_TOPOLOGY === "external-shared-primary") {
+    // A timeout or invalid control value cannot transfer database authority.
+    // Stay closed until the handoff controller explicitly selects a runtime.
+    return value === "fly" ? "fly" : "maintenance";
+  }
 
   const maintenanceMatch = /^maintenance:(\d+)$/.exec(value);
   if (maintenanceMatch && Number(maintenanceMatch[1]) > Math.floor(Date.now() / 1000)) {
@@ -539,7 +544,7 @@ function runtimeConfigFor(requestUrl, env) {
       runtime: "aws",
       apiBase: "/api",
       webSocketBase: "/ws",
-      csrfCookieName: "csrf_token_aws_dev",
+      csrfCookieName: env.DATABASE_TOPOLOGY === "external-shared-primary" ? "csrf_token" : "csrf_token_aws_dev",
     };
   }
 
@@ -642,6 +647,9 @@ function requireAwsEastOriginHost(env) {
 }
 
 function selectAwsOriginRole(request, route, requestUrl, env = {}) {
+  // The first shared-Neon rollout has one AWS compute cell, not an RDS
+  // read-replica topology. Do not send reads into a retained legacy West cell.
+  if (env.DATABASE_TOPOLOGY === "external-shared-primary") return "east";
   const incomingUrl = requestUrl instanceof URL ? requestUrl : new URL(String(requestUrl));
   if (
     !usesAwsRuntime(incomingUrl, env) ||

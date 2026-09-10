@@ -29,6 +29,12 @@ jobs:
     environment: primary-runtime
 
     steps:
+      - name: Reject routing-only switches for a shared production database
+        if: vars.DATABASE_TOPOLOGY == 'external-shared-primary'
+        run: |
+          echo "Shared Neon requires a fenced compute-ownership handoff. This legacy routing-only workflow is disabled." >&2
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@v4
 

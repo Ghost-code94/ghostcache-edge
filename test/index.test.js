@@ -13,6 +13,32 @@ const API_URL = "https://api.example.test";
 const AWS_EAST_ORIGIN_HOST = "aws-origin-dev.ghostcache.app";
 const AWS_WEST_ORIGIN_HOST = "aws-origin-us-west-1-dev.ghostcache.app";
 
+test("shared database maintenance never expires into an unauthorized runtime", () => {
+  const env = { DATABASE_TOPOLOGY: "external-shared-primary" };
+  for (const value of ["", "unexpected", "maintenance", "maintenance:1"]) {
+    assert.equal(selectedPrimaryRuntime({ ...env, PRIMARY_RUNTIME: value }), "maintenance");
+  }
+  assert.equal(selectedPrimaryRuntime({ ...env, PRIMARY_RUNTIME: "fly" }), "fly");
+  assert.equal(selectedPrimaryRuntime({ ...env, PRIMARY_RUNTIME: "aws" }), "aws");
+});
+
+test("shared database AWS reads stay on the compute-only owner cell", () => {
+  const req = request("/api/connections/accepted");
+  assert.equal(selectAwsOriginRole(req, classifyRoute(req, new URL(req.url)), new URL(req.url), {
+    DATABASE_TOPOLOGY: "external-shared-primary", PRIMARY_RUNTIME: "aws",
+  }), "east");
+});
+
+test("shared compute keeps the same CSRF cookie through both switch directions", () => {
+  const env = { DATABASE_TOPOLOGY: "external-shared-primary" };
+  for (const runtime of ["fly", "aws"]) {
+    assert.equal(runtimeConfigFor(new URL("https://ghostcache.app"), {
+      ...env, PRIMARY_RUNTIME: runtime,
+    }).csrfCookieName, "csrf_token");
+  }
+  assert.equal(runtimeConfigFor(new URL("https://aws-dev.ghostcache.app"), env).csrfCookieName, "csrf_token");
+});
+
 function request(path, options = {}) {
   return requestForHost("ghostcache.app", path, options);
 }
