@@ -4,6 +4,13 @@ This repository owns the Cloudflare Worker at the public GhostCache boundary.
 It serves the static frontend through a private service binding and routes API,
 media, OAuth, payment, and WebSocket traffic to the selected API runtime.
 
+The unshipped automated compute-switch controller has been removed. There is no
+durable switch object or switch-control endpoint in this Worker. Existing routing,
+maintenance behavior and shared-primary CSRF/owner-cell safeguards remain; the
+legacy routing-only workflow stays blocked for a shared production database.
+Removing orchestration does not make automatic provider failover safe. See
+`ghostcache-api-jobs/docs/compute-switch-removal.md` for the rollback handoff.
+
 ## Routing
 
 | Browser host | Frontend | API and WebSocket origin |
@@ -131,5 +138,5 @@ authority.
 
 Set the same DATABASE_TOPOLOGY GitHub repository variable when eventually enabling
 this Worker configuration. The legacy Select Primary Runtime workflow then refuses
-to run. The coordinated ownership handoff is not implemented yet; do not enable
+to run. Automated ownership handoff is not provided; do not enable
 shared production traffic using the old routing-only workflow.
